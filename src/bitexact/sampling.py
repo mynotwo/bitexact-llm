@@ -1,10 +1,10 @@
-"""Integer sampling: greedy first-argmax, or Gumbel-max with integer Gumbel noise.
+"""Integer sampling: greedy first-argmax, or Gumbel-max with optional integer top_k / top_p.
 
 The noise for generated token t of a request with seed s is a pure function of (SEED_BASE, s, t): the raw
 64-bit words of numpy's PCG64 stream np.random.default_rng([SEED_BASE, s, t]) (one word per vocabulary
 entry), turned into -ln(-ln u) with integer arithmetic only (ln from a table plus linear interpolation,
 absolute error ~2^-35 before the final rounding). Same key, same noise, on any device and in any batch.
-Temperature is a rational T = tn / td.
+Temperature is a rational T = tn / td; top_p is a rational top_p_num / top_p_den.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +20,8 @@ SEED_BASE = 20261022
 FL = 40                      # fractional bits of the ln table
 LN2Q = 762123384786          # round(ln 2 * 2^40)
 UMIN = 9008                  # u is clipped to [1e-12, 1 - 1e-12]: 1e-12 * 2^53 ~ 9007.2
+TOP_P_MAX_DEN = 10000
+MASK_SCORE = -(1 << 62)
 
 _POOL = None
 
@@ -60,12 +62,55 @@ def gumbel(raw, lnt, bits):
     return rsh(-lna, FL - bits)
 
 
-def sample(logits, tn, td, g=None):
-    """Greedy (tn = 0) or Gumbel-max at T = tn / td: first argmax of round(l * td / tn) + g, with logits l
-    and noise g at the same fractional bits."""
+def _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr):
+    """Exact deterministic candidate mask [M, V] (bool) for top_k and/or nucleus top_p."""
+    vocab = logits.shape[-1]
+    if vocab > (1 << 20):
+        raise ValueError("vocabulary exceeds 2^20 deterministic sort bound")
+    if logits.numel() and int(logits.abs().amax()) >= (1 << 42):
+        raise ValueError("logit magnitude exceeds deterministic sort bound")
+    if top_k < 0:
+        raise ValueError("top_k must be non-negative")
+    if not (1 <= top_p_den <= TOP_P_MAX_DEN and 1 <= top_p_num <= top_p_den):
+        raise ValueError("invalid rational top_p")
+
+    idx = torch.arange(vocab, device=logits.device, dtype=torch.long)
+    key = (logits.long() << 20) - idx
+    order = torch.argsort(key, dim=-1, descending=True)
+    k = min(top_k, vocab) if top_k > 0 else vocab
+    top_order = order[:, :k]
+
+    if top_p_num < top_p_den:
+        if exp2_lut is None:
+            raise ValueError("top_p < 1 requires exp2 lookup table")
+        from bitexact.exact.ops import FT2, L2E30, exp2neg_lut, rshc
+
+        ls = torch.gather(logits.long(), -1, top_order)
+        diff = ls[:, :1] - ls
+        scaled_diff = rdiv(diff * td, torch.full_like(diff, tn))
+        t = rshc(scaled_diff * L2E30, fr + 30 - FT2).clamp(max=48 << FT2)
+        w = exp2neg_lut(t, exp2_lut.to(logits.device), 22)
+        cum = torch.cumsum(w, dim=-1)
+        total = cum[:, -1:]
+        cum_prev = cum - w
+        ranks = torch.arange(k, device=logits.device, dtype=torch.long)[None, :]
+        keep_sorted = (ranks == 0) | (cum_prev * top_p_den < total * top_p_num)
+    else:
+        keep_sorted = torch.ones_like(top_order, dtype=torch.bool)
+
+    return torch.zeros_like(logits, dtype=torch.bool).scatter_(-1, top_order, keep_sorted)
+
+
+def sample(logits, tn, td, g=None, top_k=0, top_p_num=1, top_p_den=1, exp2_lut=None, fr=24):
+    """Greedy (tn = 0) or Gumbel-max at T = tn / td: first argmax of round(l * td / tn) + g, with optional
+    deterministic integer top_k and top_p = top_p_num / top_p_den filtering."""
     if tn == 0:
         return first_argmax(logits)
-    return first_argmax(rdiv(logits * td, torch.full_like(logits[:, :1], tn)) + g)
+    scores = rdiv(logits * td, torch.full_like(logits[:, :1], tn)) + g
+    if top_k > 0 or top_p_num < top_p_den:
+        allowed = _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr)
+        scores = torch.where(allowed, scores, torch.full_like(scores, MASK_SCORE))
+    return first_argmax(scores)
 
 
 def temp_ratio(t):
@@ -73,4 +118,16 @@ def temp_ratio(t):
     if t is None or t < 1e-5:
         return 0, 1
     f = Fraction(t).limit_denominator(100)
+    return f.numerator, f.denominator
+
+
+def prob_ratio(p):
+    """Float top_p in (0, 1] -> (top_p_num, top_p_den) with top_p_den <= TOP_P_MAX_DEN."""
+    if p is None or p >= 1.0 - 1e-9:
+        return 1, 1
+    if p <= 0.0 or p > 1.0:
+        raise ValueError("top_p must be in (0, 1]")
+    f = Fraction(p).limit_denominator(TOP_P_MAX_DEN)
+    if f.numerator == 0:
+        return 1, TOP_P_MAX_DEN
     return f.numerator, f.denominator

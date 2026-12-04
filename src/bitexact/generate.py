@@ -28,15 +28,19 @@ def logits_sha(row):
     return hashlib.sha256(row.contiguous().cpu().numpy().tobytes()).hexdigest()
 
 
-def choose(model, logits, keys, tn, td):
+def choose(model, logits, keys, tn, td, top_k=0, top_p_num=1, top_p_den=1):
     """Tokens for logits rows [M, V]: greedy (tn = 0) or Gumbel-max at T = tn / td with the noise of
-    keys [(seed, t)] (one per row)."""
+    keys [(seed, t)] (one per row), optionally filtered by integer top_k and top_p."""
     g = gumbel(raw_rows(keys, logits.shape[-1]).to(logits.device), model.ln, model.FR) if tn else None
-    return sample(logits, tn, td, g)
+    return sample(
+        logits, tn, td, g,
+        top_k=top_k, top_p_num=top_p_num, top_p_den=top_p_den,
+        exp2_lut=getattr(model, "exp2", None), fr=model.FR,
+    )
 
 
 @torch.no_grad()
-def generate(model, ids, max_new, tn=0, td=1, seed=0):
+def generate(model, ids, max_new, tn=0, td=1, seed=0, top_k=0, top_p_num=1, top_p_den=1):
     """One prompt (list of token ids): prefill, then max_new tokens through the KV cache. Generated token t
     uses the noise keyed (seed, t). Returns (tokens, logits hashes per generated position)."""
     dev = model.dev
@@ -46,7 +50,7 @@ def generate(model, ids, max_new, tn=0, td=1, seed=0):
     toks, hashes = [], []
     for t in range(max_new):
         lg = model.logits(h)
-        y = int(choose(model, lg, [(seed, t)], tn, td)[0])
+        y = int(choose(model, lg, [(seed, t)], tn, td, top_k=top_k, top_p_num=top_p_num, top_p_den=top_p_den)[0])
         toks.append(y)
         hashes.append(logits_sha(lg[0]))
         if t + 1 < max_new:
