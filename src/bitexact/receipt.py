@@ -242,7 +242,7 @@ def validate_receipt(receipt):
         raise ValueError("invalid model metadata fields")
     if not isinstance(model["model_id"], str) or not model["model_id"]:
         raise ValueError("model_id must be a non-empty string")
-    if model["arch"] not in ("llama", "qwen3"):
+    if model["arch"] not in ("llama", "qwen2", "qwen3"):
         raise ValueError("unsupported model architecture")
     if model["mode"] not in ("exact", "int8"):
         raise ValueError("unsupported execution mode")

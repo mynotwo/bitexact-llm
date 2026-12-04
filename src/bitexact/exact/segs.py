@@ -83,9 +83,11 @@ def lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, dm):
     return rope_y(lin_y(C, rs, d, g, sh), pos, cos, sin, B, T, dm)
 
 
-def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=None):
-    """lin_rope from the qkv linear's output y [B * T, (H + 2 HKV) HD] at FR (with optional QK-Norm)."""
+def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=None, bqkv=None):
+    """lin_rope from the qkv linear's output y [B * T, (H + 2 HKV) HD] at FR (optional bias & QK-Norm)."""
     h, hkv, hd = dm
+    if bqkv is not None:
+        y = y + bqkv.long()
     y = y.view(B, T, -1)
     q = y[..., :h * hd].reshape(B, T, h, hd)
     k = y[..., h * hd:(h + hkv) * hd].reshape(B, T, hkv, hd)
@@ -179,10 +181,10 @@ class Segs:
         q, s, err = self.norm_q(x.view(-1, x.shape[-1]), gm, ge, err | flag)
         return x, q, s, err
 
-    def qkv(self, C, rs, d, g, sh, pos, cos, sin, B, T, err, gq=None, gk=None):
-        if gq is not None and gk is not None:
+    def qkv(self, C, rs, d, g, sh, pos, cos, sin, B, T, err, gq=None, gk=None, bqkv=None):
+        if gq is not None and gk is not None or bqkv is not None:
             y = self.s.lin_y(C, rs, d, g, sh)
-            Pq, k, v, y, err = self.s.rope_y(y, pos, cos, sin, B, T, self.dm, gq, gk, self.eps60, err)
+            Pq, k, v, y, err = self.s.rope_y(y, pos, cos, sin, B, T, self.dm, gq, gk, self.eps60, err, bqkv)
         else:
             Pq, k, v, y = self.s.lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, self.dm)
         qg, shg, err = self.s.q_group(Pq, k, v, y, err)

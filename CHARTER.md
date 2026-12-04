@@ -33,7 +33,7 @@ This charter locks down the product direction, mathematical invariants, commerci
 
 - **Active Model Architectures**:
   - **Llama-3.2-1B / Llama-3.1-8B** (existing baseline)
-  - **Qwen3 (0.6B / 1.7B / 4B / 8B / 14B)** (M1 priority target)
+  - **Qwen3 (0.6B–14B)** and **Qwen2.5 (1.5B–14B)** (M1/M2 priority targets)
   - All other architectures (MoE, 32B/70B+, Gemma, Mistral) are deferred to M3 or paid customer engagements.
 - **Minimum Commercial API Contract**:
   - OpenAI-compatible `/v1/chat/completions`, `/v1/completions` (including streaming), `/v1/verify`, and `/health`.

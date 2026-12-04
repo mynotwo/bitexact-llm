@@ -50,12 +50,17 @@ def load_checkpoint(model_dir):
 
 
 def arch_from_cfg(cfg):
-    """Return canonical architecture name ('llama' or 'qwen3') from a HF config dict."""
-    if cfg.get("model_type") == "qwen3":
+    """Return canonical architecture name ('llama', 'qwen2', or 'qwen3') from a HF config dict."""
+    mt = cfg.get("model_type")
+    if mt == "qwen3":
         return "qwen3"
+    if mt == "qwen2":
+        return "qwen2"
     archs = cfg.get("architectures") or []
     if any("Qwen3" in a for a in archs):
         return "qwen3"
+    if any("Qwen2" in a for a in archs):
+        return "qwen2"
     return "llama"
 
 

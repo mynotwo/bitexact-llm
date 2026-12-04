@@ -67,7 +67,7 @@ A `.bxreceipt` file is a self-contained JSON document attesting that an unmodifi
 - `receipt_id`: Globally unique string (UUIDv7 recommended).
 - `created_at`: RFC 3339 UTC timestamp string ending in `Z`.
 - `model`:
-  - `arch`: `"llama"` or `"qwen3"` (whitelist in M1).
+  - `arch`: `"llama"`, `"qwen2"`, or `"qwen3"` (whitelist in M1/M2).
   - `mode`: `"exact"` (BF16-preserving) or `"int8"` (quantized).
   - `weights_sha256`: SHA-256 of the sorted Safetensors weight tensors/headers from the source checkpoint.
   - `constants_sha256`: SHA-256 identifying the exact integer constants artifact (`constants_schema`: `"bitexact.constants.v1"` or `"legacy-pt"`).

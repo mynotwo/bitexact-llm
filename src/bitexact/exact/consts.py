@@ -115,8 +115,17 @@ def tables(model_dir):
     return t
 
 
+def _to_fixed_int32(w):
+    """bf16 tensor -> fixed-point int32 at FR (rounded half up)."""
+    sm, ex = bf16_parts(w)
+    s = ex + FR
+    e = torch.where(s >= 0, sm << s.clamp(min=0), (sm + (1 << (-s - 1).clamp(min=0, max=62))) >> (-s).clamp(max=63))
+    assert int(e.abs().max()) < 1 << 31
+    return e.to(torch.int32)
+
+
 def build(model_dir, n_layers=None):
-    """Constants dict from a HF Llama or Qwen3 directory; c["sha256"] identifies it."""
+    """Constants dict from a HF Llama, Qwen2.5, or Qwen3 directory; c["sha256"] identifies it."""
     cfg, sd = load_checkpoint(model_dir)
     L = cfg["num_hidden_layers"] if n_layers is None else n_layers
     c = {"n_layers": L, "cfg": cfg, "stats": {}, "weights_sha256": checkpoint_weights_sha256(sd)}
@@ -131,15 +140,15 @@ def build(model_dir, n_layers=None):
             c[f"{name}.{k}"] = v
 
     emb = sd["model.embed_tokens.weight"]
-    sm, ex = bf16_parts(emb)
-    s = ex + FR
-    e = torch.where(s >= 0, sm << s.clamp(min=0), (sm + (1 << (-s - 1).clamp(min=0, max=62))) >> (-s).clamp(max=63))
-    assert int(e.abs().max()) < 1 << 31
-    c["emb"] = e.to(torch.int32)
+    c["emb"] = _to_fixed_int32(emb)
     for i in range(L):
         p = f"model.layers.{i}."
         cat = lambda *ks: torch.cat([sd[p + k] for k in ks])
         put(f"{i}.wqkv", cat("self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight"))
+        if (p + "self_attn.q_proj.bias") in sd:
+            c[f"{i}.bqkv"] = _to_fixed_int32(
+                cat("self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias")
+            )
         put(f"{i}.wo", sd[p + "self_attn.o_proj.weight"])
         put(f"{i}.wgu", cat("mlp.gate_proj.weight", "mlp.up_proj.weight"))
         put(f"{i}.wd", sd[p + "mlp.down_proj.weight"])

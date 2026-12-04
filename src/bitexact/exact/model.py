@@ -97,6 +97,8 @@ class ExactLlama:
             if f"{i}.gq.m" in c:
                 ly["gq"] = (t(f"{i}.gq.m"), t(f"{i}.gq.e"))
                 ly["gk"] = (t(f"{i}.gk.m"), t(f"{i}.gk.e"))
+            if f"{i}.bqkv" in c:
+                ly["bqkv"] = t(f"{i}.bqkv")
             self.layers.append(ly)
         self.gf = (t("gf.m"), t("gf.e"))
         self.lm = Lin(c, "lm", device, gemm, compiled, 0, cpu_lazy)
@@ -109,14 +111,14 @@ class ExactLlama:
         self.H, self.HKV, self.HD, self.D, _ = dims(c.get("cfg", {}))
         assert self.emb.shape[1] == self.D, "constants config does not match the embedding width"
         self.sg = Segs(compiled, (self.H, self.HKV, self.HD), eps60=self.eps60,
-                       allow_general_rms=(self.arch == "qwen3"))
+                       allow_general_rms=(self.arch in ("qwen2", "qwen3")))
 
     def _layer(self, i, x, q, sh, pos, cache, S, err):
         """One decoder layer from x and its normalized input (q, sh); returns the next (x, q, sh, err)."""
         B, T, _ = x.shape
         ly = self.layers[i]
         qg, shg, k, v, err = self.sg.qkv(
-            *ly["wqkv"](q), sh, pos, self.cos, self.sin, B, T, err, ly.get("gq"), ly.get("gk")
+            *ly["wqkv"](q), sh, pos, self.cos, self.sin, B, T, err, ly.get("gq"), ly.get("gk"), ly.get("bqkv")
         )
         cache.write(i, k, v, pos)
         Kc, Vc = cache.k[i][:, :, :S], cache.v[i][:, :, :S]
