@@ -63,7 +63,7 @@ def rope_inv_freq(model_dir):
     """RoPE inverse frequencies (float64): llama3 scaled when configured, else standard theta^-(2i/hd)."""
     with open(os.path.join(model_dir, "config.json")) as f:
         cfg = json.load(f)
-    scaling = cfg.get("rope_scaling") or {}
+    scaling = cfg.get("rope_scaling") or cfg.get("rope_parameters") or {}
     rtype = scaling.get("rope_type") or scaling.get("type")
     if rtype == "llama3":
         from transformers import LlamaConfig

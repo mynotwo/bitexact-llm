@@ -1,7 +1,6 @@
 # BitExact LLM
 
-**Run an unmodified bf16 Llama and get the same logits, bit for bit, on any GPU or CPU, at any batch size
-and any KV-cache schedule.**
+**Run an unmodified bf16 Llama or Qwen3 model and get the same logits, bit for bit, on any GPU or CPU, at any batch size and any KV-cache schedule — with signed cryptographic execution receipts.**
 
 BitExact replaces every floating-point reduction in Llama inference with integer arithmetic that cannot
 overflow, so summation order stops mattering. The weights are the original bf16 values, multiplied
@@ -35,14 +34,31 @@ through the same constants build, forward pass, KV cache and integer sampler as 
 them on Linux x86_64. Send your `synth.json` to anyone and `python -m bitexact.repro compare` tells you
 whether their machine produced the same 64 logits rows.
 
+## Verifiable Inference Quickstart (No Weights Needed)
+
+Start an OpenAI-compatible server with Ed25519 `.bxreceipt` attestation on the synthetic checkpoint, or verify a receipt via single-pass prefill:
+
+```bash
+pip install -e '.[test,serve]'
+bitexact keygen --out key.json
+bitexact serve --synthetic --signing-key key.json --port 8000
+# Or for synthetic Qwen3 (with exact integer QK-Norm):
+bitexact serve --synthetic-qwen3 --signing-key key.json --port 8000
+# Verify any saved receipt against its constants in one prefill pass:
+bitexact verify receipt.bxreceipt --const exact_const.safetensors --require-signature
+```
+
 ## What is in the package
 
 | Module | Role |
 |---|---|
-| `bitexact.intops`, `bitexact.sampling` | Integer rules shared by every engine: rounding shifts, floor division, isqrt, limb split/join, first-argmax, integer Gumbel-max keyed by (seed, token index) |
-| `bitexact.exact` | **The engine.** Original bf16 weights split into int8 limbs plus a sparse residual (bit-for-bit), int64 fixed-point activations, exact GEMMs on Triton, cuBLAS `_int_mm` or CPU float64 |
+| `bitexact.intops`, `bitexact.sampling` | Integer rules shared by every engine: rounding shifts, floor division, isqrt, limb split/join, first-argmax, integer Gumbel-max + deterministic `top_k` / `top_p` |
+| `bitexact.exact` | **The engine.** Original bf16 weights split into int8 limbs plus a sparse residual (bit-for-bit), int64 fixed-point activations, exact QK-Norm (Qwen3), exact GEMMs on Triton, cuBLAS `_int_mm` or CPU float64 |
+| `bitexact.constants_io` | Safe Safetensors + JSON constants I/O (`bitexact.constants.v1`) and `.pt` converter |
+| `bitexact.receipt`, `bitexact.verify` | Zero-torch `bitexact.receipt.v1` signing/validation (Ed25519 + RFC 6962 Merkle root) and single-pass prefill verification |
+| `bitexact.serve`, `bitexact.cli` | OpenAI-compatible HTTP server (`/v1/chat/completions`, `/v1/completions`, `/v1/verify`) and unified `bitexact` CLI |
 | `bitexact.repro` | Identity reports: `self-check`, `record` (also checks incremental vs. batched full forward), `compare` |
-| `bitexact.synthetic` | Platform-independent synthetic checkpoint for weight-free whole-model checks |
+| `bitexact.synthetic` | Platform-independent synthetic Llama & Qwen3 checkpoints for weight-free whole-model checks |
 | `bitexact.vllm_plugin` | The integer engines inside vLLM 0.32.0 (paged KV, prefix cache, CUDA graphs; exact and int8 modes) |
 | `bitexact.int8` | A quantized variant with int8 weights. Faster, but it is a different model (logit error about 3x bf16's), not the bf16 model made reproducible |
 
@@ -152,9 +168,8 @@ tests compare each primitive with Python big-integer and `Fraction` references.
 
 ## Limitations
 
-- Two models: Llama-3.2-1B (both modes and the vLLM plugin) and Llama-3.1-8B (exact mode, and int8 mode in the
-  vLLM plugin). Shapes
-  are read from the constants file; other Llama sizes need new bound checks.
+- Models: Llama-3.2-1B (both modes and the vLLM plugin), Llama-3.1-8B (exact mode, and int8 mode in the
+  vLLM plugin), and Qwen3 (`exact` standalone engine; verified on synthetic Qwen3 with FP64 reference, real Qwen3 GPU checkpoint reproduction pending). Shapes are read from the constants file; other architectures remain outside M1 scope per `CHARTER.md`.
 - Contexts up to 4,096 positions in exact mode and 2,048 in int8 mode (the RoPE table length; the vLLM
   plugin rebuilds longer tables at load time).
 - GPU results were tested on Hopper (H800, H100) and Ada (L20). V100 (sm70) is not supported because Triton

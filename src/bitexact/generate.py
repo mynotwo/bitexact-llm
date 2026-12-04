@@ -31,11 +31,12 @@ def logits_sha(row):
 def choose(model, logits, keys, tn, td, top_k=0, top_p_num=1, top_p_den=1):
     """Tokens for logits rows [M, V]: greedy (tn = 0) or Gumbel-max at T = tn / td with the noise of
     keys [(seed, t)] (one per row), optionally filtered by integer top_k and top_p."""
-    g = gumbel(raw_rows(keys, logits.shape[-1]).to(logits.device), model.ln, model.FR) if tn else None
+    fr = getattr(model, "FR", 24)
+    g = gumbel(raw_rows(keys, logits.shape[-1]).to(logits.device), model.ln, fr) if tn else None
     return sample(
         logits, tn, td, g,
         top_k=top_k, top_p_num=top_p_num, top_p_den=top_p_den,
-        exp2_lut=getattr(model, "exp2", None), fr=model.FR,
+        exp2_lut=getattr(model, "exp2", None), fr=fr,
     )
 
 

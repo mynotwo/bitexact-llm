@@ -62,7 +62,7 @@ def test_non_pow2_rms_matches_fraction_reference(width):
     torch.manual_seed(0)
     x = torch.randint(-(1 << 28), 1 << 28, (3, width), dtype=torch.long)
     eps60 = round(1e-6 * (2.0 ** 60))
-    r, er = rms(x, eps60=eps60)
+    r, er = rms(x, eps60=eps60, allow_general=True)
     assert ((r >= (1 << 29)) & (r < (1 << 31))).all()
     for row_idx in range(x.shape[0]):
         mean_sq = Fraction(sum(int(v) * int(v) for v in x[row_idx]), width * (1 << (2 * FR)))

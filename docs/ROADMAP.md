@@ -7,15 +7,15 @@ Governing principles and scope rules are defined in [CHARTER.md](../CHARTER.md).
 - [x] Lock down [CHARTER.md](../CHARTER.md), [ROADMAP.md](ROADMAP.md), and [RECEIPT_SPEC.md](RECEIPT_SPEC.md).
 - [x] Verify green local CPU checks via `bash scripts/check.sh`.
 
-## Milestone 1 — Verifiable Inference MVP (Weeks 1–3)
+## Milestone 1 — Verifiable Inference MVP (Complete)
 Turn the research engine into an installable, OpenAI-compatible verifiable inference product:
-- [ ] **Safe Constants Format (`bitexact.constants.v1`)**: Replace pickle `.pt` constants with Safetensors + JSON manifest (and provide a converter/migration path).
-- [ ] **Cryptographic Receipt & Fast Verifier (`bitexact/receipt.py`, `bitexact verify`)**:
+- [x] **Safe Constants Format (`bitexact.constants.v1`)**: Replace pickle `.pt` constants with Safetensors + JSON manifest (`bitexact.constants_io`), with `bitexact convert` migration tool.
+- [x] **Cryptographic Receipt & Fast Verifier (`bitexact/receipt.py`, `bitexact/verify.py`, `bitexact verify`)**:
   - Zero-torch canonical JSON + Ed25519 signing/verification and `sha256-rfc6962` logits Merkle root.
-  - Single-pass teacher-forced prefill verification (`bitexact verify receipt.json`) returning structured verdicts (`VERIFIED`, `INVALID_SCHEMA`, `INVALID_SIGNATURE`, `CONSTANTS_MISMATCH`, `LOGITS_MISMATCH`, `TOKEN_MISMATCH`, `OVERFLOW_DETECTED`).
-- [ ] **Deterministic Sampling Completion**: Exact integer-rank `top_k` and `top_p` in `bitexact/sampling.py` with `Fraction`-backed unit tests and cross-device golden coverage.
-- [ ] **Qwen3 Architecture Support**: Exact-mode support for Qwen3 (`0.6B`–`14B`, adding exact integer QK-Norm + Qwen3 `rope_theta`) plus a weight-free 2-layer synthetic Qwen3 test fixture.
-- [ ] **OpenAI-Compatible Server (`bitexact serve`)**: FastAPI/Uvicorn HTTP server supporting `/v1/chat/completions`, `/v1/completions` (streaming + non-streaming), `/v1/verify`, `/health`, and per-response `bitexact_receipt`.
+  - Single-pass teacher-forced prefill verification (`bitexact verify receipt.json`) returning structured verdicts (`VERIFIED`, `INVALID_SCHEMA`, `INVALID_SIGNATURE`, `CONSTANTS_MISMATCH`, `PROMPT_MISSING`, `LOGITS_MISMATCH`, `TOKEN_MISMATCH`, `OVERFLOW_DETECTED`).
+- [x] **Deterministic Sampling Completion**: Exact integer-rank `top_k` and `top_p` in `bitexact/sampling.py` with `Fraction`-backed unit tests and cross-device golden coverage.
+- [x] **Qwen3 Architecture Support**: Exact-mode support for Qwen3 (`0.6B`–`14B`, exact integer QK-Norm + standard RoPE + general non-pow2 `ops.rms`) plus a weight-free 2-layer synthetic Qwen3 test fixture (`tests/test_qwen3.py`).
+- [x] **OpenAI-Compatible Server (`bitexact serve`)**: FastAPI/Uvicorn HTTP server supporting `/v1/chat/completions`, `/v1/completions` (streaming + non-streaming), `/v1/verify`, `/v1/attestation/pubkey`, `/health`, and per-response `bitexact_receipt`.
 
 ## Milestone 2 — Commercial Launch & First Revenue (Weeks 4–6)
 - [ ] **BitExact Cloud MVP**: Deploy hosted verifiable API (Llama-3.1-8B + Qwen3-8B) on on-demand GPU cloud with API keys, usage metering, and Stripe/USDC billing.

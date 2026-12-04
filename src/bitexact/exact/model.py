@@ -108,7 +108,8 @@ class ExactLlama:
         self.arch = arch_from_cfg(c.get("cfg", {}))
         self.H, self.HKV, self.HD, self.D, _ = dims(c.get("cfg", {}))
         assert self.emb.shape[1] == self.D, "constants config does not match the embedding width"
-        self.sg = Segs(compiled, (self.H, self.HKV, self.HD), eps60=self.eps60)
+        self.sg = Segs(compiled, (self.H, self.HKV, self.HD), eps60=self.eps60,
+                       allow_general_rms=(self.arch == "qwen3"))
 
     def _layer(self, i, x, q, sh, pos, cache, S, err):
         """One decoder layer from x and its normalized input (q, sh); returns the next (x, q, sh, err)."""

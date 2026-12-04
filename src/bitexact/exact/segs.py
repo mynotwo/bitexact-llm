@@ -41,8 +41,8 @@ def add_y(y, x):
     return x + y.view(x.shape)
 
 
-def rms(x, err, eps60=ops.EPS60):
-    r, er = ops.rms(x, eps60)
+def rms(x, err, eps60=ops.EPS60, allow_general=False):
+    r, er = ops.rms(x, eps60, allow_general=allow_general)
     return r, er, err | (x.abs().amax() >= 1 << 40)
 
 
@@ -64,9 +64,9 @@ def quant(P, eps):
     return q.to(torch.int32), sh
 
 
-def norm_quant(x, gm, ge, err, eps60=ops.EPS60):
+def norm_quant(x, gm, ge, err, eps60=ops.EPS60, allow_general=False):
     """rms + ndiv + quant as one region (what Segs.norm_q runs as three stages)."""
-    r, er = ops.rms(x, eps60)
+    r, er = ops.rms(x, eps60, allow_general=allow_general)
     q, sh = ops.quant(ops.div_round(x * gm, ge - FR - er[:, None] + ops.FN, r[:, None]), -ops.FN)
     return q.to(torch.int32), sh, err | (x.abs().amax() >= 1 << 40)
 
@@ -149,10 +149,11 @@ STAGES = ("lin_y", "lin_add", "rms", "ndiv", "qk_norm", "quant", "lin_rope", "q_
 
 
 class Segs:
-    def __init__(self, compiled=False, dm=(H, HKV, HD), one_region=False, eps60=ops.EPS60):
+    def __init__(self, compiled=False, dm=(H, HKV, HD), one_region=False, eps60=ops.EPS60, allow_general_rms=False):
         self.dm = dm
         self.one_region = one_region                             # norm_q as a single compiled region
         self.eps60 = eps60
+        self.allow_general_rms = allow_general_rms
         self.l2e = ops.L2E28_HD[dm[2]]                           # KeyError: unsupported head_dim
         if compiled:
             import torch._dynamo
@@ -162,8 +163,8 @@ class Segs:
 
     def norm_q(self, x, gm, ge, err):
         if self.one_region:
-            return self.s.norm_quant(x, gm, ge, err, self.eps60)
-        r, er, err = self.s.rms(x, err, self.eps60)
+            return self.s.norm_quant(x, gm, ge, err, self.eps60, self.allow_general_rms)
+        r, er, err = self.s.rms(x, err, self.eps60, self.allow_general_rms)
         q, sh = self.s.quant(self.s.ndiv(x, gm, ge, r, er), -ops.FN)
         return q, sh, err
 

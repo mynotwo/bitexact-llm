@@ -89,7 +89,7 @@ def quant(P, eps):
     return rshc(P, sh[..., None] - eps), sh
 
 
-def rms(x, eps60=EPS60):
+def rms(x, eps60=EPS60, allow_general=False):
     """sqrt(mean(x^2) + eps) of each row of x (int64 [M, D] at FR) as (r, er): r * 2^er, 2^29 <= r < 2^31."""
     D = x.shape[-1]
     amax = x.abs().amax(-1).clamp(min=1)
@@ -104,6 +104,7 @@ def rms(x, eps60=EPS60):
         V = torch.where(s >= 0, T << s.clamp(min=0), T >> (-s).clamp(min=0))
         return isqrt(V), shx - FR - m
 
+    assert allow_general, "row length must be a power of two <= 4096 unless allow_general=True"
     d_bits = D.bit_length()
     assert 1 <= D <= 16384, "row length must be in [1, 16384]"
     b = (61 - d_bits) // 2
