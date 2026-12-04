@@ -138,8 +138,11 @@ the added CPU regressions do not re-establish whole-model or CUDA identity for t
 ## Tests
 
 ```bash
-pytest -q                                   # CPU: arithmetic oracles, repro CLI, synthetic whole model
+python -m pip install -e '.[test]' ruff      # once
+bash scripts/check.sh                        # what CI runs: lint, CPU tests, self-check, synthetic report, wheel
+pytest -q                                    # CPU: arithmetic oracles, repro CLI, synthetic whole model
 BITEXACT_EXACT_CONST=exact_const.pt BITEXACT_INT8_CONST=int8_const.pt pytest -q -m slow   # real constants
+BITEXACT_INT8_CONST=int8_const.pt pytest -q tests/vllm/test_decode_paths.py   # plugin decode paths, CUDA
 ```
 
 GPU tests (Triton kernels, cuBLAS path, vLLM kernels) run when CUDA is present and skip otherwise. Unit
