@@ -10,7 +10,9 @@ against 3e-2 for bf16). The cost is speed, so the useful setting is where agreem
 throughput: low-concurrency serving, RL sampler/trainer agreement, replaying a failure, auditing an output
 on different hardware.
 
-Personal research project by Yu (Audrey) Mao.
+Personal research and verifiable inference project by Yu (Audrey) Mao.
+[Charter](CHARTER.md) · [Roadmap](docs/ROADMAP.md) · [Receipt Spec](docs/RECEIPT_SPEC.md) ·
+[Arithmetic Proofs](docs/proofs/proof_bitexact.md) ·
 [Technical article](https://mynotwo.github.io/blog/bitexact-inference/) ·
 [CPU checks](https://github.com/mynotwo/bitexact-llm/actions/workflows/cpu.yml) ·
 [Reproduction guide](docs/REPRODUCING.md) · [Recorded results](docs/RESULTS.md) ·

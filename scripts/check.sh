@@ -23,7 +23,11 @@ py=$("$PY" -c 'import sys; print("py%d.%d" % sys.version_info[:2])')
 "$PY" -m pytest -q --junitxml="$out/test-results.xml"
 "$PY" -m bitexact.repro self-check --out "$out/arithmetic-$system-$py.json"
 "$PY" -m bitexact.repro record --synthetic --out "$out/synthetic-$system-$py.json"
-"$PY" -m pip wheel --no-deps . --wheel-dir "$out/dist"
+wheel_args=()
+if "$PY" -c 'import setuptools; assert int(setuptools.__version__.split(".")[0]) >= 77' 2>/dev/null; then
+  wheel_args+=(--no-build-isolation)
+fi
+"$PY" -m pip wheel --no-deps "${wheel_args[@]}" . --wheel-dir "$out/dist"
 
 # Unpack the wheel away from the checkout and run it from there. PYTHONPATH precedes the installed
 # (editable) package, which is left as it is; the first command fails unless the unpacked wheel is what loads.
