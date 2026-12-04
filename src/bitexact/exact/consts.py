@@ -115,13 +115,16 @@ def tables(model_dir):
     return t
 
 
-def _to_fixed_int32(w):
-    """bf16 tensor -> fixed-point int32 at FR (rounded half up)."""
+def _to_fixed(w, int32=True):
+    """bf16 tensor -> fixed-point int32/int64 at FR (rounded half up)."""
     sm, ex = bf16_parts(w)
     s = ex + FR
     e = torch.where(s >= 0, sm << s.clamp(min=0), (sm + (1 << (-s - 1).clamp(min=0, max=62))) >> (-s).clamp(max=63))
-    assert int(e.abs().max()) < 1 << 31
-    return e.to(torch.int32)
+    if int32:
+        assert int(e.abs().max()) < 1 << 31
+        return e.to(torch.int32)
+    assert int(e.abs().max()) < 1 << 60
+    return e
 
 
 def build(model_dir, n_layers=None):
@@ -140,14 +143,15 @@ def build(model_dir, n_layers=None):
             c[f"{name}.{k}"] = v
 
     emb = sd["model.embed_tokens.weight"]
-    c["emb"] = _to_fixed_int32(emb)
+    c["emb"] = _to_fixed(emb, int32=True)
     for i in range(L):
         p = f"model.layers.{i}."
         cat = lambda *ks: torch.cat([sd[p + k] for k in ks])
         put(f"{i}.wqkv", cat("self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight"))
         if (p + "self_attn.q_proj.bias") in sd:
-            c[f"{i}.bqkv"] = _to_fixed_int32(
-                cat("self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias")
+            c[f"{i}.bqkv"] = _to_fixed(
+                cat("self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"),
+                int32=False,
             )
         put(f"{i}.wo", sd[p + "self_attn.o_proj.weight"])
         put(f"{i}.wgu", cat("mlp.gate_proj.weight", "mlp.up_proj.weight"))

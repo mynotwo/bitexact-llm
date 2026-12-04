@@ -83,7 +83,8 @@ def lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, dm):
     return rope_y(lin_y(C, rs, d, g, sh), pos, cos, sin, B, T, dm)
 
 
-def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=None, bqkv=None):
+def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=None, bqkv=None,
+           fk=FK, fv=FV, qk_shift=0):
     """lin_rope from the qkv linear's output y [B * T, (H + 2 HKV) HD] at FR (optional bias & QK-Norm)."""
     h, hkv, hd = dm
     if bqkv is not None:
@@ -95,39 +96,42 @@ def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=No
     if gq is not None and gk is not None:
         q, err = qk_norm(q, gq[0], gq[1], err, eps60)
         k, err = qk_norm(k, gk[0], gk[1], err, eps60)
+    if qk_shift:
+        q = ops.rshc(q, qk_shift)
+        k = ops.rshc(k, qk_shift)
     c, s = cos[pos][:, :, None], sin[pos][:, :, None]
     Pq = _rope_full(q, c, s)
-    k_out = ops.rshc(_rope_full(k, c, s), FR + FT - FK)
-    v_out = ops.rshc(v, FR - FV)
+    k_out = ops.rshc(_rope_full(k, c, s), FR - qk_shift + FT - fk)
+    v_out = ops.rshc(v, FR - fv)
     if err is None:
         return Pq, k_out, v_out, y
     return Pq, k_out, v_out, y, err
 
 
-def q_group(Pq, k, v, y, err):
+def q_group(Pq, k, v, y, err, fk=FK, qk_shift=0):
     """Quantize q per (token, head) and group by KV head: [B*HKV, gT, HD] int32 and exponents [.., 1]."""
     B, T, h, hd = Pq.shape
     hkv = k.shape[2]
-    qi, shq = ops.quant(Pq, -(FR + FT))
+    qi, shq = ops.quant(Pq, -(FR - qk_shift + FT))
     g = h // hkv
     qg = qi.view(B, T, hkv, g, hd).permute(0, 2, 3, 1, 4).reshape(B * hkv, g * T, hd).to(torch.int32)
     shg = shq.view(B, T, hkv, g).permute(0, 2, 3, 1).reshape(B * hkv, g * T, 1)
-    err = err | (y.abs().amax() >= 1 << 31) | (k.abs().amax() > LIM3) | (v.abs().amax() > LIM3) \
-        | (shq.amax() > FK + 3 - ops.FZ)                       # rope products < 2^62, cache limbs
+    err = err | (y.abs().amax() >= 1 << (31 + qk_shift)) | (k.abs().amax() > LIM3) | (v.abs().amax() > LIM3) \
+        | (shq.amax() > fk + 3 - ops.FZ)                       # rope products < 2^62, cache limbs
     return qg, shg, err
 
 
-def softmax(raw, qpos, shg, lut, l2e):
+def softmax(raw, qpos, shg, lut, l2e, fk=FK):
     ok = torch.arange(raw.shape[-1], device=raw.device) <= qpos
-    p, den = ops.softmax_w(raw, ok, shg, FK, lut, FP, l2e)
+    p, den = ops.softmax_w(raw, ok, shg, fk, lut, FP, l2e)
     return p.to(torch.int32), den
 
 
-def attn_div(num, den, T, hkv):
-    """num [B*HKV, gT, HD] at FV + FP, den [B*HKV, gT, 1] -> o at FR [B*T, H*HD] (one rounding)."""
+def attn_div(num, den, T, hkv, fv=FV):
+    """num [B*HKV, gT, HD] at fv + FP, den [B*HKV, gT, 1] -> o at FR [B*T, H*HD] (one rounding)."""
     Z, gT, hd = num.shape
     B, g = Z // hkv, gT // T
-    o = ops.div_round(num, FR - FV, den)
+    o = ops.div_round(num, FR - fv, den)
     return o.view(B, hkv, g, T, hd).permute(0, 3, 1, 2, 4).reshape(B * T, hkv * g * hd)
 
 
@@ -151,11 +155,15 @@ STAGES = ("lin_y", "lin_add", "rms", "ndiv", "qk_norm", "quant", "lin_rope", "q_
 
 
 class Segs:
-    def __init__(self, compiled=False, dm=(H, HKV, HD), one_region=False, eps60=ops.EPS60, allow_general_rms=False):
+    def __init__(self, compiled=False, dm=(H, HKV, HD), one_region=False, eps60=ops.EPS60,
+                 allow_general_rms=False, fk=FK, fv=FV, qk_shift=0):
         self.dm = dm
         self.one_region = one_region                             # norm_q as a single compiled region
         self.eps60 = eps60
         self.allow_general_rms = allow_general_rms
+        self.fk = fk
+        self.fv = fv
+        self.qk_shift = qk_shift
         self.l2e = ops.L2E28_HD[dm[2]]                           # KeyError: unsupported head_dim
         if compiled:
             import torch._dynamo
@@ -184,10 +192,13 @@ class Segs:
     def qkv(self, C, rs, d, g, sh, pos, cos, sin, B, T, err, gq=None, gk=None, bqkv=None):
         if gq is not None and gk is not None or bqkv is not None:
             y = self.s.lin_y(C, rs, d, g, sh)
-            Pq, k, v, y, err = self.s.rope_y(y, pos, cos, sin, B, T, self.dm, gq, gk, self.eps60, err, bqkv)
+            Pq, k, v, y, err = self.s.rope_y(
+                y, pos, cos, sin, B, T, self.dm, gq, gk, self.eps60, err, bqkv,
+                self.fk, self.fv, self.qk_shift,
+            )
         else:
             Pq, k, v, y = self.s.lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, self.dm)
-        qg, shg, err = self.s.q_group(Pq, k, v, y, err)
+        qg, shg, err = self.s.q_group(Pq, k, v, y, err, self.fk, self.qk_shift)
         return qg, shg, k, v, err
 
     # variants taking the linear's output y (exact_gemm.FusedLin) instead of (C, rs, d, g)
@@ -206,10 +217,10 @@ class Segs:
         return self.s.quant_silu(P, ok, err)
 
     def softmax(self, raw, qpos, shg, lut):
-        return self.s.softmax(raw, qpos, shg, lut, self.l2e)
+        return self.s.softmax(raw, qpos, shg, lut, self.l2e, self.fk)
 
     def attn_out(self, num, den, T):
-        return self.s.quant(self.s.attn_div(num, den, T, self.dm[1]), -FR)
+        return self.s.quant(self.s.attn_div(num, den, T, self.dm[1], self.fv), -FR)
 
     def gu_silu(self, C, rs, d, g, sh, lut, err):
         P, gu = self.s.lin_silu(C, rs, d, g, sh, lut)

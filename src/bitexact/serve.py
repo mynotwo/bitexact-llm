@@ -76,6 +76,23 @@ class _TokenizerCodec:
         return self.tok.decode(ids, skip_special_tokens=True)
 
 
+def _parse_api_keys(spec):
+    """Parse 'id1:secret1,id2:secret2' or 'secret1' into {secret: key_id}."""
+    if not spec:
+        return None
+    mapping = {}
+    for entry in spec.split(","):
+        item = entry.strip()
+        if not item:
+            continue
+        if ":" in item:
+            key_id, secret = item.split(":", 1)
+            mapping[secret.strip()] = key_id.strip() or "default"
+        else:
+            mapping[item] = f"key-{len(mapping) + 1}"
+    return mapping or None
+
+
 def create_app(
     engine,
     *,
@@ -84,9 +101,15 @@ def create_app(
     model_id="bitexact-model",
     priv_hex=None,
     pub_hex=None,
+    api_keys=None,
+    usage_log=None,
+    cors_origins=None,
 ):
     """Build a FastAPI app wrapping `engine` with OpenAI-compatible endpoints and .bxreceipt attestation."""
-    from fastapi import FastAPI, HTTPException, Response
+    import hmac
+
+    from fastapi import Depends, FastAPI, Header, HTTPException, Response
+    from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import JSONResponse, StreamingResponse
     from pydantic import BaseModel, Field
 
@@ -113,7 +136,56 @@ def create_app(
         eos_id=int(eos_default) if eos_default is not None else 2,
     )
     lock = threading.Lock()
+    usage_lock = threading.Lock()
+    key_map = _parse_api_keys(api_keys) if isinstance(api_keys, str) else api_keys
+    usage_path = Path(usage_log) if usage_log else None
+    if usage_path is not None:
+        usage_path.parent.mkdir(parents=True, exist_ok=True)
+
     app = FastAPI(title="BitExact Verifiable Inference API", version=__version__)
+    if cors_origins:
+        origins = (
+            [o.strip() for o in cors_origins.split(",") if o.strip()]
+            if isinstance(cors_origins, str)
+            else list(cors_origins)
+        )
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["*"],
+            expose_headers=["X-BitExact-Receipt-Hash"],
+        )
+
+    def _auth_key_id(authorization: str | None = Header(default=None)):
+        if not key_map:
+            return "anonymous"
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Missing Bearer API key")
+        token = authorization[7:].strip()
+        for secret, key_id in key_map.items():
+            if hmac.compare_digest(token, secret):
+                return key_id
+        raise HTTPException(status_code=401, detail="Invalid API key")
+
+    def _log_usage(key_id, endpoint, prompt_tokens=0, completion_tokens=0, r_hash=None, verdict=None):
+        if usage_path is None:
+            return
+        entry = {
+            "ts": int(time.time()),
+            "key_id": key_id,
+            "endpoint": endpoint,
+            "model_id": model_id,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "receipt_hash": r_hash,
+            "verdict": verdict,
+        }
+        line = json.dumps(entry, sort_keys=True) + "\n"
+        with usage_lock:
+            with open(usage_path, "a", encoding="utf-8") as f:
+                f.write(line)
 
     class CompletionReq(BaseModel):
         model: str = model_id
@@ -202,7 +274,8 @@ def create_app(
         text = codec.decode(toks)
         return toks, text, finish_reason, receipt
 
-    def _run_stream(p_ids, max_tokens, temperature, top_k, top_p, seed, include_row_hashes, redact_prompt, chat):
+    def _run_stream(p_ids, max_tokens, temperature, top_k, top_p, seed,
+                    include_row_hashes, redact_prompt, chat, key_id, endpoint):
         tn, td = temp_ratio(temperature)
         pn, pd = prob_ratio(top_p)
         eos_id = codec.eos_token_id
@@ -230,6 +303,7 @@ def create_app(
             receipt = _build_signed_receipt(
                 p_ids, max_tokens, tn, td, top_k, pn, pd, seed, toks, hashes, include_row_hashes, redact_prompt
             )
+            _log_usage(key_id, endpoint, len(p_ids), len(toks), receipt_hash(receipt))
             finish_reason = "stop" if (eos_id is not None and toks and toks[-1] == eos_id) else "length"
             final_choice = {"index": 0, "delta": {}, "finish_reason": finish_reason} if chat else {
                 "index": 0, "text": "", "finish_reason": finish_reason
@@ -255,7 +329,7 @@ def create_app(
         }
 
     @app.get("/v1/models")
-    def list_models():
+    def list_models(key_id: str = Depends(_auth_key_id)):
         return {
             "object": "list",
             "data": [{"id": model_id, "object": "model", "owned_by": "bitexact"}],
@@ -272,17 +346,20 @@ def create_app(
         }
 
     @app.post("/v1/completions")
-    def completions(req: CompletionReq, response: Response):
+    def completions(req: CompletionReq, response: Response, key_id: str = Depends(_auth_key_id)):
         p_ids = _encode_prompt(req.prompt)
         if req.stream:
             return _run_stream(
                 p_ids, req.max_tokens, req.temperature, req.top_k, req.top_p,
-                req.seed, req.include_row_hashes, req.redact_prompt, chat=False,
+                req.seed, req.include_row_hashes, req.redact_prompt,
+                chat=False, key_id=key_id, endpoint="/v1/completions",
             )
         toks, text, finish_reason, receipt = _run_sync(
             p_ids, req.max_tokens, req.temperature, req.top_k, req.top_p,
             req.seed, req.include_row_hashes, req.redact_prompt,
         )
+        r_hash = receipt_hash(receipt)
+        _log_usage(key_id, "/v1/completions", len(p_ids), len(toks), r_hash)
         payload = {
             "id": f"cmpl-{receipt['receipt_id']}",
             "object": "text_completion",
@@ -296,10 +373,10 @@ def create_app(
             },
             "bitexact_receipt": receipt,
         }
-        return JSONResponse(payload, headers={"X-BitExact-Receipt-Hash": receipt_hash(receipt)})
+        return JSONResponse(payload, headers={"X-BitExact-Receipt-Hash": r_hash})
 
     @app.post("/v1/chat/completions")
-    def chat_completions(req: ChatReq, response: Response):
+    def chat_completions(req: ChatReq, response: Response, key_id: str = Depends(_auth_key_id)):
         msgs = [{"role": m.role, "content": m.content} for m in req.messages]
         if not msgs:
             raise HTTPException(status_code=400, detail="messages must be non-empty")
@@ -307,12 +384,15 @@ def create_app(
         if req.stream:
             return _run_stream(
                 p_ids, req.max_tokens, req.temperature, req.top_k, req.top_p,
-                req.seed, req.include_row_hashes, req.redact_prompt, chat=True,
+                req.seed, req.include_row_hashes, req.redact_prompt,
+                chat=True, key_id=key_id, endpoint="/v1/chat/completions",
             )
         toks, text, finish_reason, receipt = _run_sync(
             p_ids, req.max_tokens, req.temperature, req.top_k, req.top_p,
             req.seed, req.include_row_hashes, req.redact_prompt,
         )
+        r_hash = receipt_hash(receipt)
+        _log_usage(key_id, "/v1/chat/completions", len(p_ids), len(toks), r_hash)
         payload = {
             "id": f"chatcmpl-{receipt['receipt_id']}",
             "object": "chat.completion",
@@ -330,23 +410,27 @@ def create_app(
             },
             "bitexact_receipt": receipt,
         }
-        return JSONResponse(payload, headers={"X-BitExact-Receipt-Hash": receipt_hash(receipt)})
+        return JSONResponse(payload, headers={"X-BitExact-Receipt-Hash": r_hash})
 
     @app.post("/v1/verify")
-    def verify_endpoint(req: VerifyReq):
+    def verify_endpoint(req: VerifyReq, key_id: str = Depends(_auth_key_id)):
         with lock:
-            return verify_receipt(
+            res = verify_receipt(
                 req.receipt,
                 model=engine,
                 prompt_token_ids=req.prompt_token_ids,
                 require_signature=req.require_signature,
             )
+        _log_usage(key_id, "/v1/verify", 0, int(res.get("positions") or 0), verdict=res.get("verdict"))
+        return res
 
     return app
 
 
 def run_server(args):
     """CLI entrypoint helper for `bitexact serve`."""
+    import os
+
     import uvicorn
 
     if args.synthetic:
@@ -390,5 +474,8 @@ def run_server(args):
         model_id=args.model_id or default_id,
         priv_hex=priv_hex,
         pub_hex=pub_hex,
+        api_keys=getattr(args, "api_keys", None) or os.environ.get("BITEXACT_API_KEYS"),
+        usage_log=getattr(args, "usage_log", None) or os.environ.get("BITEXACT_USAGE_LOG"),
+        cors_origins=getattr(args, "cors_origins", None) or os.environ.get("BITEXACT_CORS_ORIGINS"),
     )
     uvicorn.run(app, host=args.host, port=args.port)

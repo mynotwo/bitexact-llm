@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BitExact · Zero-Trust Receipt Verifier</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="badge">b=</span> BitExact <span class="sub">Verifiable Execution Receipt Inspector</span></div>
+    <div class="links">
+      <a href="../../README.md">Docs</a>
+      <a href="../RECEIPT_SPEC.md">Receipt Spec v1</a>
+      <a href="../MULTIMODEL_RESULTS.md">H100↔CPU Results</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1>Verify any BitExact LLM execution receipt right in your browser.</h1>
+      <p>
+        Unmodified BF16 weights run on GPU via associative integer arithmetic and emit a ~2 KB signed
+        <code>.bxreceipt</code>. This page runs real <strong>WebCrypto Ed25519</strong> signature verification,
+        no-float canonical JSON validation, and <strong>RFC 6962 SHA-256 Merkle root</strong> checks entirely
+        client-side—and gives you the 1-line CLI command to replay every <code>int64</code> logit bit-for-bit on your own CPU.
+      </p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>1. Load a Real Receipt or Paste Your Own</h2>
+        <div id="sample-buttons" class="btn-row"></div>
+      </div>
+      <textarea id="receipt-input" spellcheck="false" rows="16"></textarea>
+      <div class="action-bar">
+        <button id="btn-verify" class="primary">Verify Cryptography &amp; Merkle Root</button>
+        <button id="btn-tamper-tok" class="danger">Simulate Tamper: Flip 1 Token</button>
+        <button id="btn-tamper-hash" class="danger">Simulate Tamper: Alter 1 Logit Hash</button>
+        <button id="btn-reset" class="ghost">Reset Sample</button>
+      </div>
+    </section>
+
+    <section class="panel" id="verdict-panel">
+      <h2>2. Cryptographic &amp; Structural Verdict</h2>
+      <div id="verdict-banner" class="verdict pending">Ready to verify.</div>
+      <div id="verdict-details" class="grid"></div>
+      <div class="cli-box">
+        <div class="cli-label">Full Mathematical CPU Replay (bit-for-bit logits check on your laptop):</div>
+        <code id="cli-cmd"></code>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>3. Cross-Hardware Verification Matrix (Real H100 ↔ x86 CPU)</h2>
+      <p class="muted">Live results populated from our multi-model verification runs.</p>
+      <div class="table-wrap">
+        <table id="matrix-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Arch</th>
+              <th>H100 Triton → cuBLAS</th>
+              <th>H100 → x86 CPU</th>
+              <th>Exact vs FP32 Mean |Δ|</th>
+              <th>BF16 vs FP32 Mean |Δ|</th>
+              <th>Tamper Caught</th>
+            </tr>
+          </thead>
+          <tbody id="matrix-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="sample_receipts.js"></script>
+  <script src="verify.js"></script>
+</body>
+</html>

@@ -14,7 +14,7 @@ import torch
 from bitexact.bmm import bmm
 from bitexact.exact.consts import FR
 from bitexact.exact.ops import EPS60
-from bitexact.exact.segs import Segs
+from bitexact.exact.segs import FK, FV, Segs
 from bitexact.exact.wmm import HAVE_TRITON, residual, wmm_cpu, wmm_cublas, wmm_triton
 from bitexact.intops import split_limbs
 from bitexact.llama import Cache, arch_from_cfg, dims
@@ -110,8 +110,14 @@ class ExactLlama:
         self.arch = arch_from_cfg(c.get("cfg", {}))
         self.H, self.HKV, self.HD, self.D, _ = dims(c.get("cfg", {}))
         assert self.emb.shape[1] == self.D, "constants config does not match the embedding width"
-        self.sg = Segs(compiled, (self.H, self.HKV, self.HD), eps60=self.eps60,
-                       allow_general_rms=(self.arch in ("qwen2", "qwen3")))
+        has_qkv_bias = any("bqkv" in ly for ly in self.layers)
+        self.sg = Segs(
+            compiled, (self.H, self.HKV, self.HD), eps60=self.eps60,
+            allow_general_rms=(self.arch in ("qwen2", "qwen3")),
+            fk=13 if has_qkv_bias else FK,
+            fv=16 if has_qkv_bias else FV,
+            qk_shift=4 if has_qkv_bias else 0,
+        )
 
     def _layer(self, i, x, q, sh, pos, cache, S, err):
         """One decoder layer from x and its normalized input (q, sh); returns the next (x, q, sh, err)."""

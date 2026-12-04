@@ -10,16 +10,7 @@
   bitexact.int8         int8 weights: faster, but a quantized (different) model
 """
 
-import importlib
+from bitexact.generate import generate, load, logits_sha
 
 __version__ = "0.1.0"
 __all__ = ["generate", "load", "logits_sha"]
-
-
-def __getattr__(name):
-    if name in __all__:
-        mod = importlib.import_module("bitexact.generate")
-        val = getattr(mod, name)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

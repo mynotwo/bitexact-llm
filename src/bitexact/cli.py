@@ -108,6 +108,9 @@ def main(argv=None):
     sv.add_argument("--model-id", default=None)
     sv.add_argument("--device", default="cpu")
     sv.add_argument("--signing-key", default=None, help="JSON keypair from `bitexact keygen`")
+    sv.add_argument("--api-keys", default=None, help="comma-separated id:secret Bearer API keys")
+    sv.add_argument("--usage-log", default=None, help="optional JSONL metering log path")
+    sv.add_argument("--cors-origins", default=None, help="comma-separated CORS origins (e.g. *)")
     sv.add_argument("--host", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8000)
 

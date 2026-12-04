@@ -12,7 +12,7 @@ from bitexact.serve import create_app
 from bitexact.verify import Verdict
 
 
-def _make_client(qwen3=False):
+def _make_client(qwen3=False, api_keys=None, usage_log=None, cors_origins=None):
     consts = synthetic.qwen3_constants() if qwen3 else synthetic.constants()
     engine = load(consts, "cpu")
     priv, pub = generate_keypair()
@@ -30,6 +30,9 @@ def _make_client(qwen3=False):
         model_id="synthetic-qwen3" if qwen3 else "synthetic-llama",
         priv_hex=priv,
         pub_hex=pub,
+        api_keys=api_keys,
+        usage_log=usage_log,
+        cors_origins=cors_origins,
     )
     return TestClient(app), pub
 
@@ -129,3 +132,45 @@ def test_serve_streaming_and_chat_completions():
     # Same prompt + seed + temperature -> identical token_ids and logits_merkle_root!
     assert s_receipt["execution"]["token_ids"] == c_receipt["execution"]["token_ids"]
     assert s_receipt["execution"]["logits_merkle_root"] == c_receipt["execution"]["logits_merkle_root"]
+
+
+def test_serve_bearer_auth_and_usage_metering(tmp_path):
+    usage_file = tmp_path / "usage.jsonl"
+    client, _ = _make_client(
+        qwen3=False,
+        api_keys="partner_a:secret_a,partner_b:secret_b",
+        usage_log=usage_file,
+        cors_origins="*",
+    )
+    # Public endpoints stay accessible
+    assert client.get("/health").status_code == 200
+    assert client.get("/v1/attestation/pubkey").status_code == 200
+
+    # Protected endpoints require Bearer auth
+    assert client.get("/v1/models").status_code == 401
+    assert client.post("/v1/completions", json={"prompt": synthetic.PROMPTS[0], "max_tokens": 2}).status_code == 401
+    assert client.post(
+        "/v1/completions",
+        headers={"Authorization": "Bearer wrong"},
+        json={"prompt": synthetic.PROMPTS[0], "max_tokens": 2},
+    ).status_code == 401
+
+    resp = client.post(
+        "/v1/completions",
+        headers={"Authorization": "Bearer secret_a"},
+        json={"prompt": synthetic.PROMPTS[0], "max_tokens": 3, "temperature": 0.0},
+    )
+    assert resp.status_code == 200
+    receipt = resp.json()["bitexact_receipt"]
+
+    vresp = client.post(
+        "/v1/verify",
+        headers={"Authorization": "Bearer secret_b"},
+        json={"receipt": receipt, "require_signature": True},
+    )
+    assert vresp.status_code == 200 and vresp.json()["verdict"] == "VERIFIED"
+
+    lines = [json.loads(line) for line in usage_file.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 2
+    assert lines[0]["key_id"] == "partner_a" and lines[0]["completion_tokens"] == 3
+    assert lines[1]["key_id"] == "partner_b" and lines[1]["verdict"] == "VERIFIED"
