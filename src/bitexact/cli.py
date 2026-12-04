@@ -1,0 +1,136 @@
+"""Unified BitExact CLI: keygen, verify, convert, self-check, record, compare, serve."""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def _cmd_keygen(args):
+    from bitexact.receipt import generate_keypair
+
+    out = Path(args.out)
+    if out.exists():
+        raise ValueError(f"key file already exists: {out}")
+    priv_hex, pub_hex = generate_keypair()
+    payload = {"alg": "ed25519", "private_key_hex": priv_hex, "public_key_hex": pub_hex}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print(json.dumps({"public_key_hex": pub_hex, "key_file": str(out)}))
+    return 0
+
+
+def _cmd_convert(args):
+    from bitexact.constants_io import convert_pt_to_safetensors
+
+    sha = convert_pt_to_safetensors(args.src, args.dst)
+    print(json.dumps({"schema": "bitexact.constants.v1", "sha256": sha, "dst": str(args.dst)}))
+    return 0
+
+
+def _cmd_verify(args):
+    from bitexact.receipt import read_receipt
+    from bitexact.verify import Verdict, verify_receipt
+
+    receipt = read_receipt(args.receipt)
+    const_dict = None
+    if args.synthetic:
+        from bitexact import synthetic
+        const_dict = synthetic.constants()
+    elif args.synthetic_qwen3:
+        from bitexact import synthetic
+        if not hasattr(synthetic, "qwen3_constants"):
+            raise ValueError("synthetic Qwen3 constants are not available yet")
+        const_dict = synthetic.qwen3_constants()
+
+    p_ids = None
+    if args.prompt_ids:
+        p_ids = [int(x.strip()) for x in args.prompt_ids.split(",") if x.strip()]
+
+    result = verify_receipt(
+        receipt,
+        const_path=args.const,
+        const_dict=const_dict,
+        device=args.device,
+        require_signature=args.require_signature,
+        prompt_token_ids=p_ids,
+        allow_legacy_pickle=not args.strict_constants,
+    )
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["verdict"] == Verdict.VERIFIED.value else 1
+
+
+def _cmd_serve(args):
+    from bitexact.serve import run_server
+
+    run_server(args)
+    return 0
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] in ("self-check", "record", "compare"):
+        from bitexact.repro import main as repro_main
+        return repro_main(argv)
+
+    ap = argparse.ArgumentParser(prog="bitexact", description=__doc__)
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    kg = sub.add_parser("keygen", help="generate an Ed25519 receipt signing keypair")
+    kg.add_argument("--out", required=True)
+
+    cv = sub.add_parser("convert", help="convert legacy .pt constants to bitexact.constants.v1 (.safetensors)")
+    cv.add_argument("src")
+    cv.add_argument("dst")
+
+    vf = sub.add_parser("verify", help="verify a .bxreceipt file via single-pass teacher-forced prefill")
+    vf.add_argument("receipt")
+    src = vf.add_mutually_exclusive_group(required=True)
+    src.add_argument("--const", help="path to constants (.safetensors or .pt)")
+    src.add_argument("--synthetic", action="store_true", help="verify against synthetic Llama constants")
+    src.add_argument("--synthetic-qwen3", action="store_true", help="verify against synthetic Qwen3 constants")
+    vf.add_argument("--device", default="cpu")
+    vf.add_argument("--require-signature", action="store_true")
+    vf.add_argument("--strict-constants", action="store_true", help="disallow legacy pickle .pt constants")
+    vf.add_argument("--prompt-ids", help="comma-separated prompt token IDs when prompt is redacted")
+
+    sv = sub.add_parser("serve", help="start OpenAI-compatible verifiable inference HTTP server")
+    ssrc = sv.add_mutually_exclusive_group(required=True)
+    ssrc.add_argument("--const", help="path to constants (.safetensors or .pt)")
+    ssrc.add_argument("--synthetic", action="store_true")
+    ssrc.add_argument("--synthetic-qwen3", action="store_true")
+    sv.add_argument("--tokenizer", default=None, help="HF tokenizer directory")
+    sv.add_argument("--model-id", default=None)
+    sv.add_argument("--device", default="cpu")
+    sv.add_argument("--signing-key", default=None, help="JSON keypair from `bitexact keygen`")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8000)
+
+    # Also register repro commands in --help output.
+    sub.add_parser("self-check", help="CPU arithmetic checks; no GPU, weights or network")
+    sub.add_parser("record", help="record identity report and check schedule invariance")
+    sub.add_parser("compare", help="compare compatible identity reports")
+
+    args = ap.parse_args(argv)
+    try:
+        if args.command == "keygen":
+            return _cmd_keygen(args)
+        if args.command == "convert":
+            return _cmd_convert(args)
+        if args.command == "verify":
+            return _cmd_verify(args)
+        if args.command == "serve":
+            return _cmd_serve(args)
+        raise ValueError(f"unknown command: {args.command}")
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, OverflowError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
