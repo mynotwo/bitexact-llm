@@ -9,12 +9,16 @@ description = "Bit-reproducible inference for unmodified bf16 Llama models: iden
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-dependencies = ["torch>=2.4", "numpy", "safetensors", "transformers"]
+dependencies = ["torch>=2.4", "numpy", "safetensors", "transformers", "cryptography>=42"]
 
 [project.optional-dependencies]
 triton = ["triton>=3.0"]
 vllm = ["vllm==0.32.0"]
-test = ["pytest"]
+serve = ["fastapi>=0.115", "uvicorn>=0.30"]
+test = ["pytest", "httpx"]
+
+[project.scripts]
+bitexact = "bitexact.cli:main"
 
 [project.entry-points."vllm.general_plugins"]
 bitexact = "bitexact.vllm_plugin:register"

@@ -1,16 +1,21 @@
 """Loading an engine from its constants file, generation with the integer sampler, and logits hashes."""
 
 import hashlib
+import os
 
 import torch
 
+from bitexact.constants_io import load_constants
 from bitexact.sampling import gumbel, raw_rows, sample
 
 
 def load(const, device="cuda", **kw):
-    """Constants (a path or a dict from exact.consts.build / int8.consts.build) -> ExactLlama or IntLlama.
-    Keyword arguments go to the model (gemm=, compiled=, n_layers=, nl=)."""
-    c = torch.load(const, map_location="cpu", weights_only=False) if isinstance(const, str) else const
+    """Constants (a .safetensors/.pt path or a dict from exact.consts.build / int8.consts.build) ->
+    ExactLlama or IntLlama. Keyword arguments go to the model (gemm=, compiled=, n_layers=, nl=)."""
+    if isinstance(const, (str, os.PathLike)):
+        c, _ = load_constants(const)
+    else:
+        c = const
     if "lm.limbs" in c:
         from bitexact.exact.model import ExactLlama
         return ExactLlama(c, device, **kw)

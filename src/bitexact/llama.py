@@ -74,7 +74,7 @@ def ln_table(bits=40):
     return torch.round(torch.log1p(i / (1 << 16)) * 2.0 ** bits).long()
 
 
-def digest(c, skip=("cfg", "stats", "sha256"), name_only=()):
+def digest(c, skip=("cfg", "stats", "sha256", "weights_sha256"), name_only=()):
     """SHA-256 over every tensor and scalar of a constants dict, in key order: identifies the model.
     Keys in `skip` are left out; keys in `name_only` contribute their name only."""
     import hashlib
@@ -89,4 +89,19 @@ def digest(c, skip=("cfg", "stats", "sha256"), name_only=()):
             h.update(v.contiguous().numpy().tobytes())
         elif k not in name_only:
             h.update(repr(v).encode())
+    return h.hexdigest()
+
+
+def checkpoint_weights_sha256(sd):
+    """Deterministic SHA-256 over a HF checkpoint state_dict (sorted tensor names, dtypes, raw bytes)."""
+    import hashlib
+    h = hashlib.sha256()
+    for k in sorted(sd):
+        v = sd[k].contiguous().cpu()
+        h.update(k.encode("utf-8"))
+        h.update(str(v.dtype).encode("utf-8"))
+        if v.dtype == torch.bfloat16:
+            h.update(v.view(torch.int16).numpy().tobytes())
+        else:
+            h.update(v.numpy().tobytes())
     return h.hexdigest()

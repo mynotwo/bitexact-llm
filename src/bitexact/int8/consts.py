@@ -89,4 +89,4 @@ def build(model_dir, n_layers=None):
 
 def sha256(c):
     """The model's identity: SHA-256 of every tensor and scalar (config: key name only)."""
-    return digest(c, skip=("sha256",), name_only=("cfg",))
+    return digest(c, skip=("sha256", "weights_sha256"), name_only=("cfg",))

@@ -125,6 +125,7 @@ def record(args):
     import torch
 
     from bitexact import generate, load
+    from bitexact.constants_io import load_constants
     from bitexact.exact.consts import sha256 as exact_digest
     from bitexact.int8.consts import sha256 as int8_digest
     from bitexact.sampling import SEED_BASE
@@ -135,8 +136,7 @@ def record(args):
         from bitexact import synthetic
         c, prompts = synthetic.constants(), synthetic.PROMPTS
     else:
-        # Load only a constants file you built yourself; torch pickle is not an untrusted-report format.
-        c = torch.load(args.const, map_location="cpu", weights_only=False)
+        c, _ = load_constants(args.const, verify_digest=False)
     mode = "exact" if "lm.limbs" in c else "int8"
     digest = (exact_digest if mode == "exact" else int8_digest)(c)
     if c.get("sha256") != digest:

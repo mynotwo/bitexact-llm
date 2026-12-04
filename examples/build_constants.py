@@ -1,16 +1,19 @@
-"""Build an engine's integer constants from a HF Llama-3.2-1B checkpoint (CPU, float64, done once).
+"""Build an engine's integer constants from a HF Llama or Qwen3 checkpoint (CPU, float64, done once).
 
-  python examples/build_constants.py --model PATH/Llama-3.2-1B --mode exact --out exact_const.pt
-  python examples/build_constants.py --model PATH/Llama-3.2-1B --mode int8 --out int8_const.pt
+  python examples/build_constants.py --model PATH/Llama-3.2-1B --mode exact --out exact_const.safetensors
+  python examples/build_constants.py --model PATH/Llama-3.2-1B --mode int8 --out int8_const.safetensors
 
 The printed sha256 identifies the integer model; files built from the same checkpoint on different
-machines or torch versions should print the same value. The exact file is ~4.8 GB.
+machines or torch versions should print the same value. The exact file is ~4.8 GB for 1B.
 """
 
 import argparse
 import json
+from pathlib import Path
 
 import torch
+
+from bitexact.constants_io import save_constants
 
 
 def main():
@@ -28,7 +31,10 @@ def main():
         from bitexact.int8.consts import build
         c = build(a.model, a.layers)
         info = {"layers": c["n_layers"], "sha256": c["sha256"]}
-    torch.save(c, a.out)
+    if Path(a.out).suffix.lower() == ".safetensors":
+        save_constants(c, a.out)
+    else:
+        torch.save(c, a.out)
     print(json.dumps(info), flush=True)
 
 
