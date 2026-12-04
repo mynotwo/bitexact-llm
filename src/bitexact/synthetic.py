@@ -84,3 +84,54 @@ def constants(seed=SEED):
     from bitexact.exact.consts import build
     with tempfile.TemporaryDirectory() as d:
         return build(write_checkpoint(d, seed))
+
+
+QWEN3_SEED = 20261204
+QWEN3_CONFIG = {
+    "architectures": ["Qwen3ForCausalLM"], "model_type": "qwen3", "torch_dtype": "bfloat16",
+    "vocab_size": 512, "hidden_size": 512, "intermediate_size": 1024, "num_hidden_layers": 2,
+    "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 128, "max_position_embeddings": 32768,
+    "rms_norm_eps": 1e-6, "rope_theta": 1000000.0, "tie_word_embeddings": False, "hidden_act": "silu",
+    "attention_bias": False, "mlp_bias": False, "bos_token_id": 1, "eos_token_id": 2,
+}
+
+
+def qwen3_state_dict(seed=QWEN3_SEED):
+    """name -> bf16 tensor for synthetic Qwen3 (includes q_norm and k_norm)."""
+    c = QWEN3_CONFIG
+    D, F, V, HD = c["hidden_size"], c["intermediate_size"], c["vocab_size"], c["head_dim"]
+    H, HKV = c["num_attention_heads"], c["num_key_value_heads"]
+    rng = np.random.Generator(np.random.PCG64(seed))
+    sd = {"model.embed_tokens.weight": _bf16(rng, (V, D), -8, -3)}
+    for i in range(c["num_hidden_layers"]):
+        p = f"model.layers.{i}."
+        for name, shape in (("self_attn.q_proj", (H * HD, D)), ("self_attn.k_proj", (HKV * HD, D)),
+                            ("self_attn.v_proj", (HKV * HD, D)), ("self_attn.o_proj", (D, H * HD)),
+                            ("mlp.gate_proj", (F, D)), ("mlp.up_proj", (F, D)), ("mlp.down_proj", (D, F))):
+            sd[p + name + ".weight"] = _bf16(rng, shape, -9, -4, tiny=1e-3)
+        sd[p + "self_attn.q_norm.weight"] = _bf16(rng, (HD,), -1, 0)
+        sd[p + "self_attn.k_norm.weight"] = _bf16(rng, (HD,), -1, 0)
+        sd[p + "input_layernorm.weight"] = _bf16(rng, (D,), -1, 0)
+        sd[p + "post_attention_layernorm.weight"] = _bf16(rng, (D,), -1, 0)
+    sd["model.norm.weight"] = _bf16(rng, (D,), -1, 0)
+    sd["lm_head.weight"] = _bf16(rng, (V, D), -7, -3, tiny=1e-3)
+    return {k: v.abs() if k.endswith("norm.weight") else v for k, v in sd.items()}
+
+
+def write_qwen3_checkpoint(path, seed=QWEN3_SEED):
+    """Write Qwen3 config.json and model.safetensors into directory `path`; returns path."""
+    from safetensors.torch import save_file
+    os.makedirs(path, exist_ok=True)
+    with open(os.path.join(path, "config.json"), "w") as f:
+        json.dump(QWEN3_CONFIG, f, indent=1, sort_keys=True)
+    save_file({k: v.contiguous() for k, v in qwen3_state_dict(seed).items()}, os.path.join(path, "model.safetensors"))
+    return path
+
+
+def qwen3_constants(seed=QWEN3_SEED):
+    """Exact-mode constants of the synthetic Qwen3 checkpoint."""
+    import tempfile
+
+    from bitexact.exact.consts import build
+    with tempfile.TemporaryDirectory() as d:
+        return build(write_qwen3_checkpoint(d, seed))

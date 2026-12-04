@@ -89,19 +89,31 @@ def quant(P, eps):
     return rshc(P, sh[..., None] - eps), sh
 
 
-def rms(x):
-    """sqrt(mean(x^2) + 1e-5) of each row of x (int64 [M, D] at FR) as (r, er): r * 2^er, 2^30 <= r < 2^31."""
+def rms(x, eps60=EPS60):
+    """sqrt(mean(x^2) + eps) of each row of x (int64 [M, D] at FR) as (r, er): r * 2^er, 2^29 <= r < 2^31."""
     D = x.shape[-1]
-    lg = D.bit_length() - 1
-    assert D == 1 << lg and lg <= 12, "row length a power of two <= 4096"
     amax = x.abs().amax(-1).clamp(min=1)
-    shx = (bitlen(amax) - 25).clamp(min=-6)
-    xs = rshc(x, shx[:, None])                                   # |xs| <= 2^25
-    S = (xs * xs).sum(-1)                                        # <= 2^(50 + lg) <= 2^62
-    T = S + rshc(torch.full_like(S, EPS60 * D), 60 - 2 * (FR - shx))
-    m = (62 + lg - bitlen(T)) // 2                               # T * 2^2m / D in [2^60, 2^62)
-    s = 2 * m - lg
-    V = torch.where(s >= 0, T << s.clamp(min=0), T >> (-s).clamp(min=0))
+    if (D & (D - 1)) == 0 and D <= 4096:
+        lg = D.bit_length() - 1
+        shx = (bitlen(amax) - 25).clamp(min=-6)
+        xs = rshc(x, shx[:, None])                                   # |xs| <= 2^25
+        S = (xs * xs).sum(-1)                                        # <= 2^(50 + lg) <= 2^62
+        T = S + rshc(torch.full_like(S, eps60 * D), 60 - 2 * (FR - shx))
+        m = (62 + lg - bitlen(T)) // 2                               # T * 2^2m / D in [2^60, 2^62)
+        s = 2 * m - lg
+        V = torch.where(s >= 0, T << s.clamp(min=0), T >> (-s).clamp(min=0))
+        return isqrt(V), shx - FR - m
+
+    d_bits = D.bit_length()
+    assert 1 <= D <= 16384, "row length must be in [1, 16384]"
+    b = (61 - d_bits) // 2
+    shx = (bitlen(amax) - b).clamp(min=-6)
+    xs = rshc(x, shx[:, None])                                       # |xs| <= 2^b
+    S = (xs * xs).sum(-1)                                            # < 2^61
+    T = (S + rshc(torch.full_like(S, eps60 * D), 60 - 2 * (FR - shx))).clamp(min=1)
+    m = (61 + d_bits - bitlen(T)) // 2                               # V in [2^59, 2^62)
+    s_d = max(0, 12 - d_bits)
+    V = div_round(T, 2 * m + s_d, torch.full_like(T, D << s_d))
     return isqrt(V), shx - FR - m
 
 

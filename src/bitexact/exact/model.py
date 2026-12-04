@@ -13,10 +13,11 @@ import torch
 
 from bitexact.bmm import bmm
 from bitexact.exact.consts import FR
+from bitexact.exact.ops import EPS60
 from bitexact.exact.segs import Segs
 from bitexact.exact.wmm import HAVE_TRITON, residual, wmm_cpu, wmm_cublas, wmm_triton
 from bitexact.intops import split_limbs
-from bitexact.llama import Cache, dims
+from bitexact.llama import Cache, arch_from_cfg, dims
 
 
 def _pv_cpu(p, V):
@@ -93,21 +94,29 @@ class ExactLlama:
             ly = {n: Lin(c, f"{i}.{n}", device, gemm, compiled, R[n], cpu_lazy) for n in ("wqkv", "wo", "wgu", "wd")}
             for n in ("ga", "gm"):
                 ly[n] = (t(f"{i}.{n}.m"), t(f"{i}.{n}.e"))
+            if f"{i}.gq.m" in c:
+                ly["gq"] = (t(f"{i}.gq.m"), t(f"{i}.gq.e"))
+                ly["gk"] = (t(f"{i}.gk.m"), t(f"{i}.gk.e"))
             self.layers.append(ly)
         self.gf = (t("gf.m"), t("gf.e"))
         self.lm = Lin(c, "lm", device, gemm, compiled, 0, cpu_lazy)
         self.cos, self.sin, self.exp2, self.ln = t("cos"), t("sin"), t("exp2"), t("ln")
         self.err = torch.zeros((), dtype=torch.bool, device=device)
         self.sha = c.get("sha256")
+        self.weights_sha = c.get("weights_sha256")
+        self.eps60 = c.get("eps60", EPS60)
+        self.arch = arch_from_cfg(c.get("cfg", {}))
         self.H, self.HKV, self.HD, self.D, _ = dims(c.get("cfg", {}))
         assert self.emb.shape[1] == self.D, "constants config does not match the embedding width"
-        self.sg = Segs(compiled, (self.H, self.HKV, self.HD))
+        self.sg = Segs(compiled, (self.H, self.HKV, self.HD), eps60=self.eps60)
 
     def _layer(self, i, x, q, sh, pos, cache, S, err):
         """One decoder layer from x and its normalized input (q, sh); returns the next (x, q, sh, err)."""
         B, T, _ = x.shape
         ly = self.layers[i]
-        qg, shg, k, v, err = self.sg.qkv(*ly["wqkv"](q), sh, pos, self.cos, self.sin, B, T, err)
+        qg, shg, k, v, err = self.sg.qkv(
+            *ly["wqkv"](q), sh, pos, self.cos, self.sin, B, T, err, ly.get("gq"), ly.get("gk")
+        )
         cache.write(i, k, v, pos)
         Kc, Vc = cache.k[i][:, :, :S], cache.v[i][:, :, :S]
         Z, hd = B * self.HKV, self.HD

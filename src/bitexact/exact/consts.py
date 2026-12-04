@@ -18,7 +18,7 @@ Tables (RoPE, 2^-f, ln) are computed in float64 and stored; the SHA-256 of the d
 import torch
 
 from bitexact.intops import LIM, split_limbs
-from bitexact.llama import digest, ln_table, load_checkpoint, rope_tables
+from bitexact.llama import checkpoint_weights_sha256, digest, ln_table, load_checkpoint, rope_tables
 
 FR = 24                       # residual stream, linear outputs, logits
 FT = 30                       # cos / sin
@@ -116,10 +116,13 @@ def tables(model_dir):
 
 
 def build(model_dir, n_layers=None):
-    """Constants dict from a HF Llama-3.2-1B directory; c["sha256"] identifies it."""
+    """Constants dict from a HF Llama or Qwen3 directory; c["sha256"] identifies it."""
     cfg, sd = load_checkpoint(model_dir)
     L = cfg["num_hidden_layers"] if n_layers is None else n_layers
-    c = {"n_layers": L, "cfg": cfg, "stats": {}}
+    c = {"n_layers": L, "cfg": cfg, "stats": {}, "weights_sha256": checkpoint_weights_sha256(sd)}
+    eps60 = round(float(cfg.get("rms_norm_eps", 1e-5)) * (2.0 ** 60))
+    if eps60 != 11529215046068:
+        c["eps60"] = eps60
 
     def put(name, w):
         dec = decompose(w)
@@ -142,6 +145,9 @@ def build(model_dir, n_layers=None):
         put(f"{i}.wd", sd[p + "mlp.down_proj.weight"])
         for n, k in (("ga", "input_layernorm.weight"), ("gm", "post_attention_layernorm.weight")):
             c[f"{i}.{n}.m"], c[f"{i}.{n}.e"] = bf16_parts(sd[p + k])
+        if (p + "self_attn.q_norm.weight") in sd:
+            c[f"{i}.gq.m"], c[f"{i}.gq.e"] = bf16_parts(sd[p + "self_attn.q_norm.weight"])
+            c[f"{i}.gk.m"], c[f"{i}.gk.e"] = bf16_parts(sd[p + "self_attn.k_norm.weight"])
     c["gf.m"], c["gf.e"] = bf16_parts(sd["model.norm.weight"])
     put("lm", sd.get("lm_head.weight", emb))
     c.update(tables(model_dir))

@@ -49,17 +49,35 @@ def load_checkpoint(model_dir):
     return cfg, sd
 
 
+def arch_from_cfg(cfg):
+    """Return canonical architecture name ('llama' or 'qwen3') from a HF config dict."""
+    if cfg.get("model_type") == "qwen3":
+        return "qwen3"
+    archs = cfg.get("architectures") or []
+    if any("Qwen3" in a for a in archs):
+        return "qwen3"
+    return "llama"
+
+
 def rope_inv_freq(model_dir):
-    """Llama-3 scaled inverse frequencies (float64, from transformers' own rule)."""
-    from transformers import LlamaConfig
-    from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
-    cfg = LlamaConfig.from_pretrained(model_dir)
-    try:
-        inv, scale = ROPE_INIT_FUNCTIONS["llama3"](cfg, "cpu")
-    except TypeError:                                   # newer transformers signature
-        inv, scale = ROPE_INIT_FUNCTIONS["llama3"](cfg, torch.device("cpu"), None)
-    assert scale == 1.0
-    return inv.double()
+    """RoPE inverse frequencies (float64): llama3 scaled when configured, else standard theta^-(2i/hd)."""
+    with open(os.path.join(model_dir, "config.json")) as f:
+        cfg = json.load(f)
+    scaling = cfg.get("rope_scaling") or {}
+    rtype = scaling.get("rope_type") or scaling.get("type")
+    if rtype == "llama3":
+        from transformers import LlamaConfig
+        from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
+        lcfg = LlamaConfig.from_pretrained(model_dir)
+        try:
+            inv, scale = ROPE_INIT_FUNCTIONS["llama3"](lcfg, "cpu")
+        except TypeError:                                   # newer transformers signature
+            inv, scale = ROPE_INIT_FUNCTIONS["llama3"](lcfg, torch.device("cpu"), None)
+        assert scale == 1.0
+        return inv.double()
+    _, _, hd, _, _ = dims(cfg)
+    theta = float(cfg.get("rope_theta", 10000.0))
+    return 1.0 / (theta ** (torch.arange(0, hd, 2, dtype=torch.float64) / float(hd)))
 
 
 def rope_tables(model_dir, n_pos, bits):

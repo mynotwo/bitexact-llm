@@ -41,8 +41,8 @@ def add_y(y, x):
     return x + y.view(x.shape)
 
 
-def rms(x, err):
-    r, er = ops.rms(x)
+def rms(x, err, eps60=ops.EPS60):
+    r, er = ops.rms(x, eps60)
     return r, er, err | (x.abs().amax() >= 1 << 40)
 
 
@@ -51,14 +51,22 @@ def ndiv(x, gm, ge, r, er):
     return ops.div_round(x * gm, ge - FR - er[:, None] + ops.FN, r[:, None])
 
 
+def qk_norm(x, gm, ge, err, eps60=ops.EPS60):
+    """Per-head RMSNorm at FR [N, HD] -> normed at FR [N, HD] + updated overflow flag."""
+    flat = x.reshape(-1, x.shape[-1])
+    r, er = ops.rms(flat, eps60)
+    y = ops.div_round(flat * gm, ge - er[:, None], r[:, None]).view(x.shape)
+    return y, err | (flat.abs().amax() >= 1 << 40) | (y.abs().amax() >= 1 << 31)
+
+
 def quant(P, eps):
     q, sh = ops.quant(P, eps)
     return q.to(torch.int32), sh
 
 
-def norm_quant(x, gm, ge, err):
+def norm_quant(x, gm, ge, err, eps60=ops.EPS60):
     """rms + ndiv + quant as one region (what Segs.norm_q runs as three stages)."""
-    r, er = ops.rms(x)
+    r, er = ops.rms(x, eps60)
     q, sh = ops.quant(ops.div_round(x * gm, ge - FR - er[:, None] + ops.FN, r[:, None]), -ops.FN)
     return q.to(torch.int32), sh, err | (x.abs().amax() >= 1 << 40)
 
@@ -75,15 +83,23 @@ def lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, dm):
     return rope_y(lin_y(C, rs, d, g, sh), pos, cos, sin, B, T, dm)
 
 
-def rope_y(y, pos, cos, sin, B, T, dm):
-    """lin_rope from the qkv linear's output y [B * T, (H + 2 HKV) HD] at FR."""
+def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=None):
+    """lin_rope from the qkv linear's output y [B * T, (H + 2 HKV) HD] at FR (with optional QK-Norm)."""
     h, hkv, hd = dm
     y = y.view(B, T, -1)
+    q = y[..., :h * hd].reshape(B, T, h, hd)
+    k = y[..., h * hd:(h + hkv) * hd].reshape(B, T, hkv, hd)
+    v = y[..., (h + hkv) * hd:].reshape(B, T, hkv, hd)
+    if gq is not None and gk is not None:
+        q, err = qk_norm(q, gq[0], gq[1], err, eps60)
+        k, err = qk_norm(k, gk[0], gk[1], err, eps60)
     c, s = cos[pos][:, :, None], sin[pos][:, :, None]
-    Pq = _rope_full(y[..., :h * hd].reshape(B, T, h, hd), c, s)
-    k = ops.rshc(_rope_full(y[..., h * hd:(h + hkv) * hd].reshape(B, T, hkv, hd), c, s), FR + FT - FK)
-    v = ops.rshc(y[..., (h + hkv) * hd:].reshape(B, T, hkv, hd), FR - FV)
-    return Pq, k, v, y
+    Pq = _rope_full(q, c, s)
+    k_out = ops.rshc(_rope_full(k, c, s), FR + FT - FK)
+    v_out = ops.rshc(v, FR - FV)
+    if err is None:
+        return Pq, k_out, v_out, y
+    return Pq, k_out, v_out, y, err
 
 
 def q_group(Pq, k, v, y, err):
@@ -128,14 +144,15 @@ def quant_silu(P, ok, err):
     return q.to(torch.int32), sh, err | ~ok
 
 
-STAGES = ("lin_y", "lin_add", "rms", "ndiv", "quant", "lin_rope", "q_group", "softmax", "attn_div",
+STAGES = ("lin_y", "lin_add", "rms", "ndiv", "qk_norm", "quant", "lin_rope", "q_group", "softmax", "attn_div",
           "lin_silu", "quant_silu", "rope_y", "add_y", "silu_y", "norm_quant")
 
 
 class Segs:
-    def __init__(self, compiled=False, dm=(H, HKV, HD), one_region=False):
+    def __init__(self, compiled=False, dm=(H, HKV, HD), one_region=False, eps60=ops.EPS60):
         self.dm = dm
         self.one_region = one_region                             # norm_q as a single compiled region
+        self.eps60 = eps60
         self.l2e = ops.L2E28_HD[dm[2]]                           # KeyError: unsupported head_dim
         if compiled:
             import torch._dynamo
@@ -145,8 +162,8 @@ class Segs:
 
     def norm_q(self, x, gm, ge, err):
         if self.one_region:
-            return self.s.norm_quant(x, gm, ge, err)
-        r, er, err = self.s.rms(x, err)
+            return self.s.norm_quant(x, gm, ge, err, self.eps60)
+        r, er, err = self.s.rms(x, err, self.eps60)
         q, sh = self.s.quant(self.s.ndiv(x, gm, ge, r, er), -ops.FN)
         return q, sh, err
 
@@ -161,8 +178,12 @@ class Segs:
         q, s, err = self.norm_q(x.view(-1, x.shape[-1]), gm, ge, err | flag)
         return x, q, s, err
 
-    def qkv(self, C, rs, d, g, sh, pos, cos, sin, B, T, err):
-        Pq, k, v, y = self.s.lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, self.dm)
+    def qkv(self, C, rs, d, g, sh, pos, cos, sin, B, T, err, gq=None, gk=None):
+        if gq is not None and gk is not None:
+            y = self.s.lin_y(C, rs, d, g, sh)
+            Pq, k, v, y, err = self.s.rope_y(y, pos, cos, sin, B, T, self.dm, gq, gk, self.eps60, err)
+        else:
+            Pq, k, v, y = self.s.lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, self.dm)
         qg, shg, err = self.s.q_group(Pq, k, v, y, err)
         return qg, shg, k, v, err
 
