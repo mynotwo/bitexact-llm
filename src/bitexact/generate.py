@@ -40,20 +40,33 @@ def choose(model, logits, keys, tn, td, top_k=0, top_p_num=1, top_p_den=1):
 
 
 @torch.no_grad()
-def generate(model, ids, max_new, tn=0, td=1, seed=0, top_k=0, top_p_num=1, top_p_den=1):
-    """One prompt (list of token ids): prefill, then max_new tokens through the KV cache. Generated token t
-    uses the noise keyed (seed, t). Returns (tokens, logits hashes per generated position)."""
+def iter_generate(model, ids, max_new, tn=0, td=1, seed=0, top_k=0, top_p_num=1, top_p_den=1, eos_id=None):
+    """Yield (token_id, logits_sha_hex) step by step through the KV cache, checking model bounds at end."""
     dev = model.dev
     P = len(ids)
     cache = model.new_cache(1, P + max_new)
     h = model.forward(torch.tensor([ids], device=dev), torch.arange(P, device=dev)[None], cache)[:, -1]
-    toks, hashes = [], []
     for t in range(max_new):
         lg = model.logits(h)
         y = int(choose(model, lg, [(seed, t)], tn, td, top_k=top_k, top_p_num=top_p_num, top_p_den=top_p_den)[0])
-        toks.append(y)
-        hashes.append(logits_sha(lg[0]))
+        hsh = logits_sha(lg[0])
+        yield y, hsh
+        if eos_id is not None and y == eos_id:
+            break
         if t + 1 < max_new:
             h = model.forward(torch.tensor([[y]], device=dev), torch.tensor([[P + t]], device=dev), cache)[:, -1]
     model.check()
+
+
+@torch.no_grad()
+def generate(model, ids, max_new, tn=0, td=1, seed=0, top_k=0, top_p_num=1, top_p_den=1, eos_id=None):
+    """One prompt (list of token ids): prefill, then max_new tokens through the KV cache. Generated token t
+    uses the noise keyed (seed, t). Returns (tokens, logits hashes per generated position)."""
+    toks, hashes = [], []
+    for y, hsh in iter_generate(
+        model, ids, max_new, tn=tn, td=td, seed=seed,
+        top_k=top_k, top_p_num=top_p_num, top_p_den=top_p_den, eos_id=eos_id,
+    ):
+        toks.append(y)
+        hashes.append(hsh)
     return toks, hashes

@@ -1,0 +1,131 @@
+"""Tests for OpenAI-compatible verifiable HTTP server (`bitexact.serve`)."""
+
+import copy
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from bitexact import load, synthetic
+from bitexact.receipt import generate_keypair, receipt_hash, verify_signature
+from bitexact.serve import create_app
+from bitexact.verify import Verdict
+
+
+def _make_client(qwen3=False):
+    consts = synthetic.qwen3_constants() if qwen3 else synthetic.constants()
+    engine = load(consts, "cpu")
+    priv, pub = generate_keypair()
+    meta = {
+        "cfg": consts.get("cfg") or {},
+        "arch": getattr(engine, "arch", "llama"),
+        "mode": "exact",
+        "weights_sha256": consts.get("weights_sha256") or ("0" * 64),
+        "constants_sha256": consts["sha256"],
+        "constants_schema": "bitexact.constants.v1",
+    }
+    app = create_app(
+        engine,
+        const_meta=meta,
+        model_id="synthetic-qwen3" if qwen3 else "synthetic-llama",
+        priv_hex=priv,
+        pub_hex=pub,
+    )
+    return TestClient(app), pub
+
+
+@pytest.mark.parametrize("qwen3", [False, True])
+def test_serve_health_models_pubkey_and_completions_verify(qwen3):
+    client, pub = _make_client(qwen3=qwen3)
+
+    h = client.get("/health")
+    assert h.status_code == 200 and h.json()["status"] == "ok"
+    assert h.json()["arch"] == ("qwen3" if qwen3 else "llama")
+
+    ms = client.get("/v1/models")
+    assert ms.status_code == 200 and len(ms.json()["data"]) == 1
+
+    pk = client.get("/v1/attestation/pubkey")
+    assert pk.status_code == 200 and pk.json()["pubkey_ed25519"] == pub
+
+    # Non-streaming completion
+    r = client.post(
+        "/v1/completions",
+        json={
+            "prompt": synthetic.PROMPTS[0],
+            "max_tokens": 5,
+            "temperature": 0.7,
+            "top_k": 16,
+            "top_p": 0.9,
+            "seed": 3,
+            "include_row_hashes": True,
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    receipt = data["bitexact_receipt"]
+    assert r.headers["X-BitExact-Receipt-Hash"] == receipt_hash(receipt)
+    assert receipt["attestation"]["signer_pubkey_hex"] == pub
+    assert verify_signature(receipt)
+
+    # Verify via /v1/verify
+    vr = client.post("/v1/verify", json={"receipt": receipt, "require_signature": True})
+    assert vr.status_code == 200
+    assert vr.json()["verdict"] == Verdict.VERIFIED.value
+
+    # Tampered receipt fails verification
+    tampered = copy.deepcopy(receipt)
+    tampered["execution"]["token_ids"][-1] = (tampered["execution"]["token_ids"][-1] + 1) % 512
+    vr_bad = client.post("/v1/verify", json={"receipt": tampered, "require_signature": True})
+    assert vr_bad.json()["verdict"] == Verdict.INVALID_SIGNATURE.value
+
+
+def test_serve_streaming_and_chat_completions():
+    client, pub = _make_client(qwen3=False)
+
+    # Streaming completions
+    with client.stream(
+        "POST",
+        "/v1/completions",
+        json={"prompt": synthetic.PROMPTS[1], "max_tokens": 4, "temperature": 0.0, "stream": True},
+    ) as resp:
+        assert resp.status_code == 200
+        events = [line[6:] for line in resp.iter_lines() if line.startswith("data: ")]
+    assert events[-1] == "[DONE]"
+    chunks = [json.loads(e) for e in events[:-1]]
+    assert len(chunks) >= 2
+    receipt = chunks[-1]["bitexact_receipt"]
+    assert verify_signature(receipt)
+    assert receipt["attestation"]["signer_pubkey_hex"] == pub
+    vr = client.post("/v1/verify", json={"receipt": receipt, "require_signature": True})
+    assert vr.json()["verdict"] == "VERIFIED"
+
+    # Chat completions (non-stream + stream)
+    cr = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hello"}], "max_tokens": 3, "temperature": 0.7, "seed": 1},
+    )
+    assert cr.status_code == 200
+    c_receipt = cr.json()["bitexact_receipt"]
+    assert verify_signature(c_receipt)
+    cvr = client.post("/v1/verify", json={"receipt": c_receipt, "require_signature": True})
+    assert cvr.json()["verdict"] == "VERIFIED"
+
+    with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "hello"}],
+            "max_tokens": 3,
+            "temperature": 0.7,
+            "seed": 1,
+            "stream": True,
+        },
+    ) as sresp:
+        assert sresp.status_code == 200
+        sevents = [line[6:] for line in sresp.iter_lines() if line.startswith("data: ")]
+    schunks = [json.loads(e) for e in sevents[:-1]]
+    s_receipt = schunks[-1]["bitexact_receipt"]
+    # Same prompt + seed + temperature -> identical token_ids and logits_merkle_root!
+    assert s_receipt["execution"]["token_ids"] == c_receipt["execution"]["token_ids"]
+    assert s_receipt["execution"]["logits_merkle_root"] == c_receipt["execution"]["logits_merkle_root"]

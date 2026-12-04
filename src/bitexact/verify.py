@@ -51,6 +51,7 @@ def generate_with_receipt(
     priv_hex=None,
     engine_version=None,
     git_rev=None,
+    eos_id=None,
 ):
     """Run deterministic generation and emit a signed (or unsigned) bitexact.receipt.v1 document."""
     token_ids, hashes = generate(
@@ -63,6 +64,7 @@ def generate_with_receipt(
         top_k=top_k,
         top_p_num=top_p_num,
         top_p_den=top_p_den,
+        eos_id=eos_id,
     )
     body = build_receipt_body(
         model_id=model_id,
@@ -153,6 +155,8 @@ def verify_receipt(
     else:
         if getattr(model, "sha", None) != expected_sha:
             return _fail(Verdict.CONSTANTS_MISMATCH, "loaded engine constants_sha256 mismatch")
+        if getattr(model, "weights_sha", None) and model.weights_sha != expected_wsha:
+            return _fail(Verdict.CONSTANTS_MISMATCH, "loaded engine weights_sha256 mismatch")
 
     exe = receipt["execution"]
     toks = exe["token_ids"]
