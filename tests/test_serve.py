@@ -174,3 +174,47 @@ def test_serve_bearer_auth_and_usage_metering(tmp_path):
     assert len(lines) == 2
     assert lines[0]["key_id"] == "partner_a" and lines[0]["completion_tokens"] == 3
     assert lines[1]["key_id"] == "partner_b" and lines[1]["verdict"] == "VERIFIED"
+
+
+def test_serve_base_tokenizer_without_chat_template():
+    class _BaseTokNoTemplate:
+        eos_token_id = None
+        chat_template = None
+
+        def encode(self, text):
+            return [1] + [(b % 500) + 3 for b in text.encode("utf-8")]
+
+        def decode(self, ids, skip_special_tokens=True):
+            return "".join(f"<{t}>" for t in ids)
+
+        def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=True):
+            raise ValueError("Cannot use chat template functions because tokenizer.chat_template is not set")
+
+    consts = synthetic.constants()
+    engine = load(consts, "cpu")
+    priv, pub = generate_keypair()
+    app = create_app(
+        engine,
+        const_meta={
+            "cfg": consts.get("cfg") or {},
+            "arch": engine.arch,
+            "mode": "exact",
+            "weights_sha256": consts["weights_sha256"],
+            "constants_sha256": consts["sha256"],
+            "constants_schema": "bitexact.constants.v1",
+        },
+        model_id="base-llama-no-template",
+        tokenizer=_BaseTokNoTemplate(),
+        priv_hex=priv,
+        pub_hex=pub,
+    )
+    client = TestClient(app)
+    r = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 3, "temperature": 0.0},
+    )
+    assert r.status_code == 200
+    receipt = r.json()["bitexact_receipt"]
+    assert verify_signature(receipt)
+    vr = client.post("/v1/verify", json={"receipt": receipt, "require_signature": True})
+    assert vr.status_code == 200 and vr.json()["verdict"] == Verdict.VERIFIED.value

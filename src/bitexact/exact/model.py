@@ -111,12 +111,14 @@ class ExactLlama:
         self.H, self.HKV, self.HD, self.D, _ = dims(c.get("cfg", {}))
         assert self.emb.shape[1] == self.D, "constants config does not match the embedding width"
         has_qkv_bias = any("bqkv" in ly for ly in self.layers)
+        is_qwen3 = self.arch == "qwen3"
         self.sg = Segs(
             compiled, (self.H, self.HKV, self.HD), eps60=self.eps60,
             allow_general_rms=(self.arch in ("qwen2", "qwen3")),
-            fk=13 if has_qkv_bias else FK,
-            fv=16 if has_qkv_bias else FV,
-            qk_shift=4 if has_qkv_bias else 0,
+            fk=12 if is_qwen3 else (13 if has_qkv_bias else FK),
+            fv=13 if is_qwen3 else (16 if has_qkv_bias else FV),
+            qk_shift=4 if (is_qwen3 or has_qkv_bias) else 0,
+            silu_shift=4 if is_qwen3 else 0,
         )
 
     def _layer(self, i, x, q, sh, pos, cache, S, err):

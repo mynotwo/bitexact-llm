@@ -9,7 +9,7 @@ import torch.nn.functional as F
 
 from bitexact import generate, load, synthetic
 from bitexact.exact.consts import FR
-from bitexact.exact.ops import rms
+from bitexact.exact.ops import rms, silu_mul
 from bitexact.repro import _batch_verify
 from bitexact.verify import Verdict, generate_with_receipt, verify_receipt
 
@@ -117,3 +117,19 @@ def test_qwen3_fp64_agreement_schedule_invariance_and_receipt():
     )
     res = verify_receipt(receipt, const_dict=consts)
     assert res["verdict"] == Verdict.VERIFIED.value
+
+
+def test_silu_mul_shift_headroom_matches_fp64():
+    lut = synthetic.qwen3_constants()["exp2"]
+    g_val, u_val = 200.0, 250.0
+    g = torch.tensor([[round(g_val * (1 << FR)), round(-162.5 * (1 << FR))]], dtype=torch.long)
+    u = torch.tensor([[round(u_val * (1 << FR)), round(200.0 * (1 << FR))]], dtype=torch.long)
+
+    _, _, ok_default = silu_mul(g, u, lut)
+    assert not bool(ok_default)
+
+    p, eps, ok_shifted = silu_mul(g, u, lut, silu_shift=4)
+    assert bool(ok_shifted)
+    got = p.double() * (2.0 ** eps)
+    ref = F.silu(g.double() / (1 << FR)) * (u.double() / (1 << FR))
+    assert float((got - ref).abs().max()) < 1e-3

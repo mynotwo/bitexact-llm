@@ -18,11 +18,10 @@ Turn the research engine into an installable, OpenAI-compatible verifiable infer
 - [x] **OpenAI-Compatible Server (`bitexact serve`)**: FastAPI/Uvicorn HTTP server supporting `/v1/chat/completions`, `/v1/completions` (streaming + non-streaming), `/v1/verify`, `/v1/attestation/pubkey`, `/health`, and per-response `bitexact_receipt`.
 
 ## Milestone 2 — Commercial Launch & First Revenue (Weeks 4–6)
-- [ ] **BitExact Cloud MVP**: Deploy hosted verifiable API (Llama-3.1-8B + Qwen3-8B) on on-demand GPU cloud with API keys, usage metering, and Stripe/USDC billing.
-- [ ] **Interactive Proof & Audit Demo**: Public web demo (`remote H100 inference -> download 2 KB .bxreceipt -> verify bit-for-bit locally in CPU/browser`) + silent-quantization detection showcase.
-- [ ] **Parallel Commercial Outreach**:
-  - **DeAI / Verifiable Compute Partners**: Pitch cross-hardware deterministic verification & fast prefill arbitration to Prime Intellect, Gensyn, Ritual, EigenCloud, NEAR AI, and verifiable inference subnets (integration contracts / ecosystem grants).
-  - **Regulated AI Design Partners**: Onboard fintech, healthtech, and legal AI teams needing tamper-evident, replayable audit bundles for EU AI Act / HIPAA / SR 26-2 reviews.
+- [x] **7-Model Cross-Hardware Proof Matrix ([MULTIMODEL_RESULTS.md](MULTIMODEL_RESULTS.md))**: Reproduced end-to-end H100 Triton → H100 cuBLAS → x86 CPU `VERIFIED` receipts across 7 real checkpoints (`Llama-3.2-1B`, `Llama-3.1-8B`, `Qwen2.5-1.5B/7B`, `Qwen3-1.7B/4B/8B`), 100.0% FP32 top-1 agreement (`mean |Δ| = 3.7e-5 .. 3.5e-4`), and tamper rejection (`INVALID_SIGNATURE` / `TOKEN_MISMATCH`).
+- [x] **BitExact Cloud MVP Kit ([CLOUD_DEPLOY.md](CLOUD_DEPLOY.md))**: Added Bearer API key auth (`--api-keys`), JSONL usage metering (`--usage-log`), CORS (`--cors-origins`), `deploy/Dockerfile`, and `deploy/modal_app.py` (awaiting external cloud account provisioning).
+- [x] **Interactive Proof & Audit Demo ([docs/demo/index.html](demo/index.html))**: Standalone WebCrypto Ed25519 + RFC 6962 Merkle root browser verifier preloaded with real H100-signed `.bxreceipt` files and 1-line tamper simulation.
+- [ ] **Commercial Outreach & Hosted Endpoint Activation**: Provision public hosted endpoint and execute DeAI (`Prime Intellect`, `EigenCloud`, `Gensyn`, `Ritual`) + regulated enterprise design-partner outreach.
 
 ## Milestone 3 — Enterprise Compliance Control Plane & Scale (Weeks 7–12)
 - [ ] **Enterprise BYOC / VPC Compliance Gateway**: Docker/Helm deployable gateway with WORM receipt ledger, one-click regulatory audit exports, deterministic JSON/tool-calling grammar constraints, and multi-step agent counterfactual replay.

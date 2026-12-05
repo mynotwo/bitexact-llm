@@ -1,6 +1,6 @@
 # BitExact LLM
 
-**Run an unmodified bf16 Llama or Qwen3 model and get the same logits, bit for bit, on any GPU or CPU, at any batch size and any KV-cache schedule — with signed cryptographic execution receipts.**
+**Run an unmodified bf16 Llama, Qwen2.5, or Qwen3 model and get the same logits, bit for bit, on any GPU or CPU, at any batch size and any KV-cache schedule — with signed cryptographic execution receipts.**
 
 BitExact replaces every floating-point reduction in Llama inference with integer arithmetic that cannot
 overflow, so summation order stops mattering. The weights are the original bf16 values, multiplied
@@ -11,7 +11,8 @@ on different hardware.
 
 Personal research and verifiable inference project by Yu (Audrey) Mao.
 [Charter](CHARTER.md) · [Roadmap](docs/ROADMAP.md) · [Receipt Spec](docs/RECEIPT_SPEC.md) ·
-[Arithmetic Proofs](docs/proofs/proof_bitexact.md) ·
+[Multi-Model H100↔CPU Results](docs/MULTIMODEL_RESULTS.md) · [Cloud Deploy](docs/CLOUD_DEPLOY.md) ·
+[Browser Receipt Verifier](docs/demo/index.html) · [Arithmetic Proofs](docs/proofs/proof_bitexact.md) ·
 [Technical article](https://mynotwo.github.io/blog/bitexact-inference/) ·
 [CPU checks](https://github.com/mynotwo/bitexact-llm/actions/workflows/cpu.yml) ·
 [Reproduction guide](docs/REPRODUCING.md) · [Recorded results](docs/RESULTS.md) ·
@@ -58,7 +59,7 @@ bitexact verify receipt.bxreceipt --const exact_const.safetensors --require-sign
 | `bitexact.receipt`, `bitexact.verify` | Zero-torch `bitexact.receipt.v1` signing/validation (Ed25519 + RFC 6962 Merkle root) and single-pass prefill verification |
 | `bitexact.serve`, `bitexact.cli` | OpenAI-compatible HTTP server (`/v1/chat/completions`, `/v1/completions`, `/v1/verify`) and unified `bitexact` CLI |
 | `bitexact.repro` | Identity reports: `self-check`, `record` (also checks incremental vs. batched full forward), `compare` |
-| `bitexact.synthetic` | Platform-independent synthetic Llama & Qwen3 checkpoints for weight-free whole-model checks |
+| `bitexact.synthetic` | Platform-independent synthetic Llama, Qwen2.5 & Qwen3 checkpoints for weight-free whole-model checks |
 | `bitexact.vllm_plugin` | The integer engines inside vLLM 0.32.0 (paged KV, prefix cache, CUDA graphs; exact and int8 modes) |
 | `bitexact.int8` | A quantized variant with int8 weights. Faster, but it is a different model (logit error about 3x bf16's), not the bf16 model made reproducible |
 
@@ -139,11 +140,7 @@ the added CPU regressions do not re-establish whole-model or CUDA identity for t
 
 ## What is and is not established
 
-- Recorded runs ([docs/RESULTS.md](docs/RESULTS.md)) produced identical int64 logits and sampled tokens for
-  Llama-3.2-1B and Llama-3.1-8B across H800, H100, L20, x86 CPU and Apple M4 Pro, batch 1/4/8, incremental
-  KV cache, compiled and cuBLAS paths, and inside vLLM under mixed batches, chunked prefill, prefix caching
-  and preemption. Those runs predate the current bound guards; a fresh GPU run on the current source is
-  still owed.
+- Fresh real-checkpoint verification ([docs/MULTIMODEL_RESULTS.md](docs/MULTIMODEL_RESULTS.md)) reproduced `VERIFIED` receipts across **H100 Triton → H100 cuBLAS → x86 CPU** and `bitexact serve` on **7 unmodified BF16 models** (`Llama-3.2-1B`, `Llama-3.1-8B`, `Qwen2.5-1.5B-Instruct`, `Qwen2.5-7B-Instruct`, `Qwen3-1.7B`, `Qwen3-4B-Instruct-2507`, `Qwen3-8B`), achieving **100.0% top-1 agreement with FP32** (`mean |Δ| = 3.7e-5 .. 3.5e-4` vs BF16 `2.1e-2 .. 4.3e-1`). Earlier H800 / L20 / Apple M4 Pro / vLLM runs are recorded in [docs/RESULTS.md](docs/RESULTS.md).
 - Every CPU CI run re-establishes the synthetic-model goldens on Linux x86_64 against arm64.
 - Exact mode uses the original bf16 weights for every linear layer, including the tied lm_head. The one
   exception is the input embedding, stored at the residual fixed point (unit 2^-24): 0.019% of
@@ -168,8 +165,7 @@ tests compare each primitive with Python big-integer and `Fraction` references.
 
 ## Limitations
 
-- Models: Llama-3.2-1B (both modes and the vLLM plugin), Llama-3.1-8B (exact mode, and int8 mode in the
-  vLLM plugin), and Qwen3 (`exact` standalone engine; verified on synthetic Qwen3 with FP64 reference, real Qwen3 GPU checkpoint reproduction pending). Shapes are read from the constants file; other architectures remain outside M1 scope per `CHARTER.md`.
+- Models: Llama-3.2-1B, Llama-3.1-8B, Qwen2.5 (1.5B / 7B verified), and Qwen3 (1.7B / 4B / 8B verified) in the `exact` standalone engine; vLLM plugin covers Llama-3.2-1B / Llama-3.1-8B. Shapes are read from the constants file; additional architectures remain outside M2 scope per `CHARTER.md`.
 - Contexts up to 4,096 positions in exact mode and 2,048 in int8 mode (the RoPE table length; the vLLM
   plugin rebuilds longer tables at load time).
 - GPU results were tested on Hopper (H800, H100) and Ada (L20). V100 (sm70) is not supported because Triton

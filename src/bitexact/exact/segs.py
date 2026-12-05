@@ -51,12 +51,12 @@ def ndiv(x, gm, ge, r, er):
     return ops.div_round(x * gm, ge - FR - er[:, None] + ops.FN, r[:, None])
 
 
-def qk_norm(x, gm, ge, err, eps60=ops.EPS60):
+def qk_norm(x, gm, ge, err, eps60=ops.EPS60, qk_shift=0):
     """Per-head RMSNorm at FR [N, HD] -> normed at FR [N, HD] + updated overflow flag."""
     flat = x.reshape(-1, x.shape[-1])
     r, er = ops.rms(flat, eps60)
     y = ops.div_round(flat * gm, ge - er[:, None], r[:, None]).view(x.shape)
-    return y, err | (flat.abs().amax() >= 1 << 40) | (y.abs().amax() >= 1 << 31)
+    return y, err | (flat.abs().amax() >= 1 << 40) | (y.abs().amax() >= 1 << (31 + qk_shift))
 
 
 def quant(P, eps):
@@ -94,8 +94,8 @@ def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=No
     k = y[..., h * hd:(h + hkv) * hd].reshape(B, T, hkv, hd)
     v = y[..., (h + hkv) * hd:].reshape(B, T, hkv, hd)
     if gq is not None and gk is not None:
-        q, err = qk_norm(q, gq[0], gq[1], err, eps60)
-        k, err = qk_norm(k, gk[0], gk[1], err, eps60)
+        q, err = qk_norm(q, gq[0], gq[1], err, eps60, qk_shift)
+        k, err = qk_norm(k, gk[0], gk[1], err, eps60, qk_shift)
     if qk_shift:
         q = ops.rshc(q, qk_shift)
         k = ops.rshc(k, qk_shift)
@@ -108,7 +108,7 @@ def rope_y(y, pos, cos, sin, B, T, dm, gq=None, gk=None, eps60=ops.EPS60, err=No
     return Pq, k_out, v_out, y, err
 
 
-def q_group(Pq, k, v, y, err, fk=FK, qk_shift=0):
+def q_group(Pq, k, v, y, err, fk=FK, qk_shift=0, check_y=True):
     """Quantize q per (token, head) and group by KV head: [B*HKV, gT, HD] int32 and exponents [.., 1]."""
     B, T, h, hd = Pq.shape
     hkv = k.shape[2]
@@ -116,7 +116,8 @@ def q_group(Pq, k, v, y, err, fk=FK, qk_shift=0):
     g = h // hkv
     qg = qi.view(B, T, hkv, g, hd).permute(0, 2, 3, 1, 4).reshape(B * hkv, g * T, hd).to(torch.int32)
     shg = shq.view(B, T, hkv, g).permute(0, 2, 3, 1).reshape(B * hkv, g * T, 1)
-    err = err | (y.abs().amax() >= 1 << (31 + qk_shift)) | (k.abs().amax() > LIM3) | (v.abs().amax() > LIM3) \
+    y_lim = 1 << (31 + qk_shift) if check_y else 1 << 40
+    err = err | (y.abs().amax() >= y_lim) | (k.abs().amax() > LIM3) | (v.abs().amax() > LIM3) \
         | (shq.amax() > fk + 3 - ops.FZ)                       # rope products < 2^62, cache limbs
     return qg, shg, err
 
@@ -135,18 +136,18 @@ def attn_div(num, den, T, hkv, fv=FV):
     return o.view(B, hkv, g, T, hd).permute(0, 3, 1, 2, 4).reshape(B * T, hkv * g * hd)
 
 
-def lin_silu(C, rs, d, g, sh, lut):
-    return silu_y(lin_y(C, rs, d, g, sh), lut)
+def lin_silu(C, rs, d, g, sh, lut, silu_shift=0):
+    return silu_y(lin_y(C, rs, d, g, sh), lut, silu_shift)
 
 
-def silu_y(gu, lut):
+def silu_y(gu, lut, silu_shift=0):
     ff = gu.shape[1] // 2
-    P, _, ok = ops.silu_mul(gu[:, :ff], gu[:, ff:], lut)
+    P, _, ok = ops.silu_mul(gu[:, :ff], gu[:, ff:], lut, silu_shift)
     return P, ok
 
 
-def quant_silu(P, ok, err):
-    q, sh = ops.quant(P, -2 * FR)
+def quant_silu(P, ok, err, silu_shift=0):
+    q, sh = ops.quant(P, -2 * (FR - silu_shift))
     return q.to(torch.int32), sh, err | ~ok
 
 
@@ -156,7 +157,7 @@ STAGES = ("lin_y", "lin_add", "rms", "ndiv", "qk_norm", "quant", "lin_rope", "q_
 
 class Segs:
     def __init__(self, compiled=False, dm=(H, HKV, HD), one_region=False, eps60=ops.EPS60,
-                 allow_general_rms=False, fk=FK, fv=FV, qk_shift=0):
+                 allow_general_rms=False, fk=FK, fv=FV, qk_shift=0, silu_shift=0):
         self.dm = dm
         self.one_region = one_region                             # norm_q as a single compiled region
         self.eps60 = eps60
@@ -164,6 +165,7 @@ class Segs:
         self.fk = fk
         self.fv = fv
         self.qk_shift = qk_shift
+        self.silu_shift = silu_shift
         self.l2e = ops.L2E28_HD[dm[2]]                           # KeyError: unsupported head_dim
         if compiled:
             import torch._dynamo
@@ -198,7 +200,9 @@ class Segs:
             )
         else:
             Pq, k, v, y = self.s.lin_rope(C, rs, d, g, sh, pos, cos, sin, B, T, self.dm)
-        qg, shg, err = self.s.q_group(Pq, k, v, y, err, self.fk, self.qk_shift)
+        qg, shg, err = self.s.q_group(
+            Pq, k, v, y, err, self.fk, self.qk_shift, gq is None or gk is None,
+        )
         return qg, shg, k, v, err
 
     # variants taking the linear's output y (exact_gemm.FusedLin) instead of (C, rs, d, g)
@@ -213,8 +217,8 @@ class Segs:
         return x, q, s, err
 
     def gu_silu_y(self, y, lut, err):
-        P, ok = self.s.silu_y(y, lut)
-        return self.s.quant_silu(P, ok, err)
+        P, ok = self.s.silu_y(y, lut, self.silu_shift)
+        return self.s.quant_silu(P, ok, err, self.silu_shift)
 
     def softmax(self, raw, qpos, shg, lut):
         return self.s.softmax(raw, qpos, shg, lut, self.l2e, self.fk)
@@ -223,5 +227,5 @@ class Segs:
         return self.s.quant(self.s.attn_div(num, den, T, self.dm[1], self.fv), -FR)
 
     def gu_silu(self, C, rs, d, g, sh, lut, err):
-        P, gu = self.s.lin_silu(C, rs, d, g, sh, lut)
-        return self.s.quant_silu(P, gu, err)
+        P, gu = self.s.lin_silu(C, rs, d, g, sh, lut, self.silu_shift)
+        return self.s.quant_silu(P, gu, err, self.silu_shift)

@@ -129,7 +129,7 @@ def exp2neg_lut(t, lut, out_bits):
     return rshc(v, EXP2_ONE - out_bits + n)
 
 
-def silu_mul(g, u, lut):
+def silu_mul(g, u, lut, silu_shift=0):
     """silu(g) * u for g, u at FR -> (P, eps, ok): value = P * 2^eps, P = silu(g at FR) * u exactly when ok
     (every |silu| * |u| < 2^62, checked per element by bit lengths; g is clamped at +-2^38 for the table)."""
     a = g.abs().clamp(max=64 << FR)
@@ -137,10 +137,11 @@ def silu_mul(g, u, lut):
     E = exp2neg_lut(t, lut, 30)                                  # e^-|g| at 2^30
     den = (1 << 30) + E
     sig = torch.where(g >= 0, rdiv(torch.full_like(E, 1 << 60), den), rdiv(E << 30, den))
-    gc = g.clamp(-(1 << 32), 1 << 32)
+    gs, us = (rshc(g, silu_shift), rshc(u, silu_shift)) if silu_shift else (g, u)
+    gc = gs.clamp(-(1 << 32), 1 << 32)
     s = rshc(gc * sig, 30)
-    ok = ((bitlen(s.abs()) + bitlen(u.abs())) <= 62).all() & (g.abs().amax() <= 1 << 32)
-    return s * u, -2 * FR, ok
+    ok = ((bitlen(s.abs()) + bitlen(us.abs())) <= 62).all() & (gs.abs().amax() <= 1 << 32)
+    return s * us, -2 * (FR - silu_shift), ok
 
 
 def softmax_w(raw, ok, sh, kbits, lut, fp, l2e=None):

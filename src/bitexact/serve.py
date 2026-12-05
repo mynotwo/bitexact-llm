@@ -64,9 +64,11 @@ class _TokenizerCodec:
         return [int(x) for x in self.tok.encode(text)]
 
     def encode_messages(self, messages):
-        if hasattr(self.tok, "apply_chat_template"):
+        if hasattr(self.tok, "apply_chat_template") and getattr(self.tok, "chat_template", None):
             out = self.tok.apply_chat_template(messages, tokenize=True, add_generation_prompt=True)
-            if isinstance(out, dict):
+            if hasattr(out, "input_ids"):
+                out = out.input_ids
+            elif isinstance(out, dict):
                 out = out["input_ids"]
             return [int(x) for x in out]
         lines = [f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages]
