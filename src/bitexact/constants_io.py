@@ -5,8 +5,6 @@ import os
 import struct
 from pathlib import Path
 
-import torch
-
 SCHEMA = "bitexact.constants.v1"
 
 
@@ -37,6 +35,7 @@ def is_safetensors_file(path):
 
 def save_constants(c, path):
     """Write constants dict `c` as a single Safetensors file with a JSON manifest in metadata."""
+    import torch
     from safetensors.torch import save_file
 
     tensors = {}
@@ -86,6 +85,8 @@ def load_constants(path, allow_legacy_pickle=True, verify_digest=True):
     else:
         if not allow_legacy_pickle:
             raise ValueError(f"legacy pickle constants are disabled; convert {path} to .safetensors first")
+        import torch
+
         c = torch.load(str(p), map_location="cpu", weights_only=False)
         schema = "legacy-pt"
 
@@ -98,6 +99,8 @@ def load_constants(path, allow_legacy_pickle=True, verify_digest=True):
 
 def convert_pt_to_safetensors(src_pt, dst_safetensors):
     """Convert a legacy .pt constants file to bitexact.constants.v1 and verify exact round-trip."""
+    import torch
+
     if os.path.abspath(str(src_pt)) == os.path.abspath(str(dst_safetensors)):
         raise ValueError("source and destination paths must be distinct")
     c, _ = load_constants(src_pt, allow_legacy_pickle=True, verify_digest=True)
@@ -112,3 +115,36 @@ def convert_pt_to_safetensors(src_pt, dst_safetensors):
         elif reloaded.get(k) != v:
             raise ValueError(f"converted metadata mismatch for key {k}")
     return reloaded["sha256"]
+
+
+def build_constants(model_dir, out_path=None, *, mode="exact", n_layers=None, device="cpu"):
+    """Build constants dict from a HF checkpoint and optionally save as bitexact.constants.v1 (.safetensors)."""
+    if mode == "exact":
+        from bitexact.exact.consts import build, summary
+
+        c = build(str(model_dir), n_layers=n_layers, device=device)
+        info = dict(summary(c))
+        if c.get("weights_sha256"):
+            info["weights_sha256"] = c["weights_sha256"]
+    elif mode == "int8":
+        from bitexact.int8.consts import build
+
+        c = build(str(model_dir), n_layers=n_layers)
+        info = {"layers": c["n_layers"], "sha256": c["sha256"]}
+    else:
+        raise ValueError(f"unsupported mode: {mode}")
+
+    info["mode"] = mode
+    info["schema"] = SCHEMA
+    if out_path is not None:
+        dst = Path(out_path)
+        if dst.suffix.lower() == ".pt":
+            import torch
+
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(c, dst)
+            info["schema"] = "legacy-pt"
+        else:
+            save_constants(c, dst)
+        info["out"] = str(dst)
+    return c, info

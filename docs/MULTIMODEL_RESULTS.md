@@ -21,7 +21,7 @@ Every receipt (`bitexact.receipt.v1`, ~2.5–3.7 KB JSON) uses Ed25519 attestati
 
 *\*Prompt 0 (32 tok) verified in 411.57 ms and Prompt 2 (64 tok) in 407.11 ms; Prompt 1 (64 tok) included a one-time `torch._int_mm` shape compile/autotune at 4,103.26 ms.*
 
-Note: Rebuilding constants and verifying all 7 models uses `experiments/m2_multimodel/run_model.py`. CPU verification times reflect single-node lazy `float64` weight reconstruction (`cpu_lazy=True`, trading RAM for time on 8B checkpoints). H100 decode throughput in standalone eager mode (without vLLM/CUDA graphs) measured `6.30–7.14 tok/s` (`Llama-3.2-1B`), `3.46–4.06 tok/s` (`Llama-3.1-8B`), `3.87–4.43 tok/s` (`Qwen2.5-7B-Instruct`), and `2.57–2.85 tok/s` (`Qwen3-8B`).
+Note: Rebuilding constants and verifying all 7 models uses `benchmarks/verify_suite.py`. CPU verification times reflect single-node lazy `float64` weight reconstruction (`cpu_lazy=True`, trading RAM for time on 8B checkpoints). H100 decode throughput in standalone eager mode (without vLLM/CUDA graphs) measured `6.30–7.14 tok/s` (`Llama-3.2-1B`), `3.46–4.06 tok/s` (`Llama-3.1-8B`), `3.87–4.43 tok/s` (`Qwen2.5-7B-Instruct`), and `2.57–2.85 tok/s` (`Qwen3-8B`).
 
 ## 2. Numerical Fidelity vs FP32 Reference (`attn_implementation="eager"`, TF32 Off)
 

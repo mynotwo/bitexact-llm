@@ -127,7 +127,7 @@ def _to_fixed(w, int32=True):
     return e
 
 
-def build(model_dir, n_layers=None):
+def build(model_dir, n_layers=None, device="cpu"):
     """Constants dict from a HF Llama, Qwen2.5, or Qwen3 directory; c["sha256"] identifies it."""
     cfg, sd = load_checkpoint(model_dir)
     L = cfg["num_hidden_layers"] if n_layers is None else n_layers
@@ -137,10 +137,10 @@ def build(model_dir, n_layers=None):
         c["eps60"] = eps60
 
     def put(name, w):
-        dec = decompose(w)
+        dec = decompose(w.to(device))
         c["stats"][name] = dec.pop("stats")
         for k, v in dec.items():
-            c[f"{name}.{k}"] = v
+            c[f"{name}.{k}"] = v.cpu() if torch.is_tensor(v) else v
 
     emb = sd["model.embed_tokens.weight"]
     c["emb"] = _to_fixed(emb, int32=True)

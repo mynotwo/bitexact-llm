@@ -7,7 +7,7 @@ This guide covers deploying `bitexact serve` as either a serverless pay-per-seco
 Build `bitexact.constants.v1` (`.safetensors`, zero pickle) once from your authorized Hugging Face checkpoint, and generate a dedicated Ed25519 signing keypair:
 
 ```bash
-python examples/build_constants.py --model /path/to/Qwen3-8B --mode exact --out qwen3-8b.safetensors
+bitexact build --model /path/to/Qwen3-8B --out qwen3-8b.safetensors --device cuda
 bitexact keygen --out signing.json
 ```
 

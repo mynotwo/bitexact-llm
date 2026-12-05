@@ -18,9 +18,10 @@ import os
 import random
 import sys
 from fractions import Fraction
+from pathlib import Path
 
 sys.dont_write_bytecode = True
-SRC = os.environ.get("BITEXACT_SRC", "/Users/bytedance/Documents/projects/bitexact-p19-fairbase/src")
+SRC = os.environ.get("BITEXACT_SRC", str(Path(__file__).resolve().parents[3] / "src"))
 sys.path.insert(0, SRC)
 
 import torch  # noqa: E402

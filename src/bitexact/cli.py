@@ -1,4 +1,4 @@
-"""Unified BitExact CLI: keygen, verify, convert, self-check, record, compare, serve."""
+"""Unified BitExact CLI: build, keygen, verify, convert, serve, self-check, record, compare."""
 
 import argparse
 import json
@@ -32,11 +32,31 @@ def _cmd_convert(args):
     return 0
 
 
+def _cmd_build(args):
+    from bitexact.constants_io import build_constants
+
+    _, info = build_constants(
+        args.model,
+        args.out,
+        mode=args.mode,
+        n_layers=args.layers,
+        device=args.device,
+    )
+    print(json.dumps(info, sort_keys=True), flush=True)
+    return 0
+
+
 def _cmd_verify(args):
-    from bitexact.receipt import read_receipt
-    from bitexact.verify import Verdict, verify_receipt
+    from bitexact.receipt import read_receipt, verify_receipt_crypto
 
     receipt = read_receipt(args.receipt)
+    if args.sig_only:
+        result = verify_receipt_crypto(receipt, expected_pubkey_hex=args.pubkey)
+        print(json.dumps(result, sort_keys=True))
+        return 0 if result["verdict"] == "SIGNATURE_VALID" else 1
+
+    from bitexact.verify import Verdict, verify_receipt
+
     const_dict = None
     if args.synthetic:
         from bitexact import synthetic
@@ -56,7 +76,8 @@ def _cmd_verify(args):
         const_path=args.const,
         const_dict=const_dict,
         device=args.device,
-        require_signature=args.require_signature,
+        require_signature=args.require_signature or args.pubkey is not None,
+        expected_pubkey_hex=args.pubkey,
         prompt_token_ids=p_ids,
         allow_legacy_pickle=not args.strict_constants,
     )
@@ -81,6 +102,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="bitexact", description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
 
+    bd = sub.add_parser("build", help="build safe bitexact.constants.v1 (.safetensors) from a HF checkpoint")
+    bd.add_argument("--model", required=True, help="HF directory with config.json and model.safetensors")
+    bd.add_argument("--out", required=True, help="output constants path (.safetensors)")
+    bd.add_argument("--mode", choices=["exact", "int8"], default="exact")
+    bd.add_argument("--device", default="cpu", help="decomposition device ('cpu' or 'cuda')")
+    bd.add_argument("--layers", type=int, default=None, help="first N layers only (tests)")
+
     kg = sub.add_parser("keygen", help="generate an Ed25519 receipt signing keypair")
     kg.add_argument("--out", required=True)
 
@@ -88,14 +116,16 @@ def main(argv=None):
     cv.add_argument("src")
     cv.add_argument("dst")
 
-    vf = sub.add_parser("verify", help="verify a .bxreceipt file via single-pass teacher-forced prefill")
+    vf = sub.add_parser("verify", help="verify a .bxreceipt file (zero-torch --sig-only or single-pass prefill)")
     vf.add_argument("receipt")
     src = vf.add_mutually_exclusive_group(required=True)
+    src.add_argument("--sig-only", action="store_true", help="verify schema, Merkle root, and signature only")
     src.add_argument("--const", help="path to constants (.safetensors or .pt)")
     src.add_argument("--synthetic", action="store_true", help="verify against synthetic Llama constants")
     src.add_argument("--synthetic-qwen3", action="store_true", help="verify against synthetic Qwen3 constants")
     vf.add_argument("--device", default="cpu")
     vf.add_argument("--require-signature", action="store_true")
+    vf.add_argument("--pubkey", default=None, help="expected 64-hex Ed25519 public key")
     vf.add_argument("--strict-constants", action="store_true", help="disallow legacy pickle .pt constants")
     vf.add_argument("--prompt-ids", help="comma-separated prompt token IDs when prompt is redacted")
 
@@ -121,6 +151,8 @@ def main(argv=None):
 
     args = ap.parse_args(argv)
     try:
+        if args.command == "build":
+            return _cmd_build(args)
         if args.command == "keygen":
             return _cmd_keygen(args)
         if args.command == "convert":

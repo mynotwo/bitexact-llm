@@ -65,11 +65,11 @@ def gemm(a, w, cfg):
     return c
 
 
-# (N, K) -> [(max_M, cfg)] with None = "stay on the gemm_skinny path". Buckets come from the sweep in
-# experiments/perf/p6_wgmma/sweep4.py (logs /data41/audreymao/perf6_20261105/wgmma/sw4_*.log, summarised by
-# mk_table.py): each bucket's cfg is >= 8% faster than the old path at every measured row count in the bucket,
-# with CUDA-graph timing and HBM-cold weights. Row counts are 2 x batch for decode (plugin limb buffers) and
-# tokens for prefill, which is why the buckets are cut where they are.
+# (N, K) -> [(max_M, cfg)] with None = "stay on the gemm_skinny path". Buckets were swept on Hopper H800/H100
+# (historical sweep logs archived in git tag archive/research-experiments-202612): each bucket's cfg is >= 8%
+# faster than the old path at every measured row count in the bucket, with CUDA-graph timing and HBM-cold weights.
+# Row counts are 2 x batch for decode (plugin limb buffers) and tokens for prefill, which is why the buckets
+# are cut where they are.
 # Shapes with no entry here lose at every row count (2048x2048, 3072x2048) and stay entirely on the old path.
 TABLE = {
     # 1B: 3072 qkv / 2048 o,down / 16384 gate_up / 128256 LM head

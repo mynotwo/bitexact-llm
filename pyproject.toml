@@ -5,17 +5,28 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bitexact"
 version = "0.1.0"
-description = "Bit-reproducible inference for unmodified bf16 Llama models: identical logits across GPUs, CPUs, batch sizes and KV-cache schedules"
+description = "Bit-reproducible verifiable LLM inference for unmodified bf16 Llama, Qwen2.5, and Qwen3 models with Ed25519 cryptographic receipts"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-dependencies = ["torch>=2.4", "numpy", "safetensors", "transformers", "cryptography>=42"]
+dependencies = ["cryptography>=42"]
 
 [project.optional-dependencies]
+engine = ["torch>=2.4", "numpy", "safetensors", "transformers"]
+serve = ["torch>=2.4", "numpy", "safetensors", "transformers", "fastapi>=0.115", "uvicorn>=0.30"]
+cuda = ["torch>=2.4", "numpy", "safetensors", "transformers", "triton>=3.0"]
 triton = ["triton>=3.0"]
 vllm = ["vllm==0.32.0"]
-serve = ["fastapi>=0.115", "uvicorn>=0.30"]
-test = ["pytest", "httpx"]
+test = [
+    "torch>=2.4",
+    "numpy",
+    "safetensors",
+    "transformers",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pytest",
+    "httpx",
+]
 
 [project.scripts]
 bitexact = "bitexact.cli:main"

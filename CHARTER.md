@@ -9,7 +9,7 @@ This charter locks down the product direction, mathematical invariants, commerci
 - **`exact` Mode Is the Product**: `bitexact.exact` preserves original BF16 linear weights bit for bit and is the default product path. `bitexact.int8` is a secondary quantized mode and must always be labeled explicitly as quantized; never present quantized numbers as the BF16 model's speed or identity.
 - **Explicit Stop List (Do Not Drift Back Into These)**:
   1. **No generic throughput races**: Do not open new optimization campaigns chasing stock vLLM/SGLang/Fireworks peak tok/s unless a specific latency/cost threshold blocks a live customer or deployment target.
-  2. **No further academic RL training ablations**: `experiments/rl_mismatch/` and `experiments/abc_rl/` remain archived evidence; do not spend engineering cycles or GPU budget on standalone RL training papers.
+  2. **No further academic RL training ablations**: `rl_mismatch` and `abc_rl` remain archived in git (`origin/rl-mismatch` and tag `archive/research-experiments-202612`); do not spend engineering cycles or GPU budget on standalone RL training papers.
   3. **No unpositioned research branches**: Every feature branch must trace directly to an active item in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## 2. Technical Invariants (Non-Negotiable Contract)

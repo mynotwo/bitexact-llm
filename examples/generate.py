@@ -1,6 +1,6 @@
 """Generate text with an integer engine and print the per-position logits hashes.
 
-  python examples/generate.py --const exact_const.pt --tokenizer PATH/Llama-3.2-1B \
+  python examples/generate.py --const exact_const.safetensors --tokenizer PATH/Llama-3.2-1B \\
       --prompt "The lighthouse keeper wrote" --max-new 64 --temperature 0.7 --seed 1 [--device cpu]
 
 Temperature T > 0 samples with Gumbel-max and integer noise keyed (seed, t); T = 0 is greedy.
@@ -10,13 +10,13 @@ import argparse
 
 import torch
 
-from bitexact import generate, load
+from bitexact import generate, load, load_constants
 from bitexact.sampling import temp_ratio
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--const", required=True)
+    ap.add_argument("--const", required=True, help="path to .safetensors (or legacy .pt) constants")
     ap.add_argument("--tokenizer", required=True)
     ap.add_argument("--prompt", required=True)
     ap.add_argument("--max-new", type=int, default=64)
@@ -27,8 +27,9 @@ def main():
     ap.add_argument("--compiled", action="store_true", help="torch.compile the element-wise stages")
     a = ap.parse_args()
     from transformers import AutoTokenizer
+
     tok = AutoTokenizer.from_pretrained(a.tokenizer)
-    c = torch.load(a.const, map_location="cpu", weights_only=False)
+    c, _ = load_constants(a.const)
     kw = {"compiled": a.compiled, **({"gemm": a.gemm} if "lm.limbs" in c else {})}
     m = load(c, a.device, **kw)
     tn, td = temp_ratio(a.temperature)

@@ -357,13 +357,13 @@ Plugin limitations:
 
 ## RL rollouts and failure replay
 
-[experiments/rl_mismatch](../experiments/rl_mismatch/README.md) reruns grader-flagged RL failures (Llama-3.2-1B,
+`rl_mismatch` (archived in git tag `archive/research-experiments-202612` and branch `origin/rl-mismatch`) reruns grader-flagged RL failures (Llama-3.2-1B,
 GSM8K, 1,024 rollouts). With stock vLLM bf16 only 13–17% replay token for token on rerun (same config, new batch
 or new GPU), and sampler and trainer (HF bf16) differ on 99.99% of token log-probs. With the plugin and the
 standalone integer engine, 1,007/1,007 flagged failures replay on H800, H100 and CPU and the sampler–trainer
 difference is exactly zero. That experiment ran inference only.
 
-[experiments/abc_rl](../experiments/abc_rl/RESULTS.md) then trained Llama-3.2-1B on GSM8K with GRPO (200 steps, 64
+`abc_rl` (also archived in git tag `archive/research-experiments-202612`) then trained Llama-3.2-1B on GSM8K with GRPO (200 steps, 64
 rollouts per step, 4 seeds per arm), varying only which arithmetic gives the sampler and trainer log p; gradients
 always come from the HF bf16 graph. With integer sampling and integer rescoring (the integer value is used, the
 float graph supplies the gradient) the sampler–trainer difference is 0 on every token of every step, as it is

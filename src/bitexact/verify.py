@@ -3,8 +3,6 @@
 import time
 from enum import Enum
 
-import torch
-
 from bitexact import __version__
 from bitexact.constants_io import load_constants
 from bitexact.generate import choose, generate, load, logits_sha
@@ -96,7 +94,6 @@ def _fail(verdict, detail, **extra):
     return {"verdict": verdict.value, "detail": detail, **extra}
 
 
-@torch.no_grad()
 def verify_receipt(
     receipt,
     *,
@@ -105,10 +102,13 @@ def verify_receipt(
     model=None,
     device="cpu",
     require_signature=False,
+    expected_pubkey_hex=None,
     prompt_token_ids=None,
     allow_legacy_pickle=True,
 ):
     """Verify a bitexact.receipt.v1 document via single-pass teacher-forced prefill."""
+    import torch
+
     t0 = time.perf_counter()
     try:
         validate_receipt(receipt)
@@ -117,9 +117,14 @@ def verify_receipt(
 
     has_sig = "attestation" in receipt
     sig_ok = False
-    if has_sig or require_signature:
+    if has_sig or require_signature or expected_pubkey_hex is not None:
         if not has_sig or not verify_signature(receipt):
             return _fail(Verdict.INVALID_SIGNATURE, "Ed25519 signature verification failed")
+        if (
+            expected_pubkey_hex is not None
+            and receipt["attestation"]["signer_pubkey_hex"] != expected_pubkey_hex.lower()
+        ):
+            return _fail(Verdict.INVALID_SIGNATURE, "signer_pubkey_hex does not match expected public key")
         sig_ok = True
 
     req = receipt["request"]
@@ -165,42 +170,43 @@ def verify_receipt(
     ids = torch.tensor([seq], dtype=torch.long, device=dev)
     pos = torch.arange(len(seq), dtype=torch.long, device=dev)[None]
 
-    try:
-        hidden = model.forward(ids, pos, model.new_cache(1, len(seq)))
-        logits = model.logits(hidden[0, len(p_ids) - 1 : len(p_ids) - 1 + len(toks)])
-        model.check()
-    except OverflowError as exc:
-        return _fail(Verdict.OVERFLOW_DETECTED, str(exc))
+    with torch.no_grad():
+        try:
+            hidden = model.forward(ids, pos, model.new_cache(1, len(seq)))
+            logits = model.logits(hidden[0, len(p_ids) - 1 : len(p_ids) - 1 + len(toks)])
+            model.check()
+        except OverflowError as exc:
+            return _fail(Verdict.OVERFLOW_DETECTED, str(exc))
 
-    row_hashes = [logits_sha(logits[i]) for i in range(len(toks))]
-    computed_root = merkle_root(row_hashes)
-    if computed_root != exe["logits_merkle_root"]:
-        first_diff = None
-        if exe.get("logits_row_hashes"):
-            for i, (a, b) in enumerate(zip(exe["logits_row_hashes"], row_hashes)):
-                if a != b:
-                    first_diff = i
-                    break
-        return _fail(
-            Verdict.LOGITS_MISMATCH,
-            "recomputed logits Merkle root differs from receipt",
-            expected_merkle_root=exe["logits_merkle_root"],
-            computed_merkle_root=computed_root,
-            first_diff_step=first_diff,
-        )
+        row_hashes = [logits_sha(logits[i]) for i in range(len(toks))]
+        computed_root = merkle_root(row_hashes)
+        if computed_root != exe["logits_merkle_root"]:
+            first_diff = None
+            if exe.get("logits_row_hashes"):
+                for i, (a, b) in enumerate(zip(exe["logits_row_hashes"], row_hashes)):
+                    if a != b:
+                        first_diff = i
+                        break
+            return _fail(
+                Verdict.LOGITS_MISMATCH,
+                "recomputed logits Merkle root differs from receipt",
+                expected_merkle_root=exe["logits_merkle_root"],
+                computed_merkle_root=computed_root,
+                first_diff_step=first_diff,
+            )
 
-    s = req["sampling"]
-    keys = [(s["seed"], t) for t in range(len(toks))]
-    sampled = choose(
-        model,
-        logits,
-        keys,
-        s["temperature_num"],
-        s["temperature_den"],
-        top_k=s["top_k"],
-        top_p_num=s["top_p_num"],
-        top_p_den=s["top_p_den"],
-    ).tolist()
+        s = req["sampling"]
+        keys = [(s["seed"], t) for t in range(len(toks))]
+        sampled = choose(
+            model,
+            logits,
+            keys,
+            s["temperature_num"],
+            s["temperature_den"],
+            top_k=s["top_k"],
+            top_p_num=s["top_p_num"],
+            top_p_den=s["top_p_den"],
+        ).tolist()
     if sampled != toks:
         first_diff = next(i for i, (a, b) in enumerate(zip(toks, sampled)) if a != b)
         return _fail(

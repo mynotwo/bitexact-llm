@@ -85,3 +85,23 @@ def test_legacy_pt_conversion_and_disallow(tmp_path):
     reloaded, schema = load_constants(st_path, allow_legacy_pickle=False)
     assert schema == SCHEMA
     assert reloaded["sha256"] == c["sha256"]
+
+
+def test_cli_build_safetensors_from_hf_checkpoint(tmp_path):
+    from safetensors.torch import save_file
+
+    from bitexact import synthetic
+    from bitexact.cli import main
+
+    hf_dir = tmp_path / "hf_qwen3"
+    hf_dir.mkdir()
+    (hf_dir / "config.json").write_text(
+        __import__("json").dumps(synthetic.QWEN3_CONFIG), encoding="utf-8"
+    )
+    save_file(synthetic.qwen3_state_dict(), str(hf_dir / "model.safetensors"))
+
+    out_path = tmp_path / "built.safetensors"
+    assert main(["build", "--model", str(hf_dir), "--out", str(out_path), "--device", "cpu"]) == 0
+    manifest = read_constants_manifest(out_path)
+    assert manifest["constants_schema"] == SCHEMA
+    assert manifest["sha256"] == synthetic.qwen3_constants()["sha256"]

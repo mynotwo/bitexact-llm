@@ -185,3 +185,44 @@ def test_cli_keygen_and_verify(tmp_path):
     bad_path = tmp_path / "bad.bxreceipt"
     write_receipt(bad_path, receipt)
     assert main(["verify", str(bad_path), "--synthetic", "--require-signature"]) == 1
+    assert main(["verify", str(rec_path), "--synthetic", "--pubkey", "0" * 64]) == 1
+    assert main(["verify", str(rec_path), "--synthetic", "--pubkey", key_data["public_key_hex"]]) == 0
+
+
+def test_top_level_sdk_and_sig_only_cli_zero_torch(tmp_path):
+    from bitexact import generate_keypair, sign_receipt, verify_receipt_crypto, write_receipt
+    from bitexact.receipt import build_receipt_body
+
+    priv, pub = generate_keypair()
+    body = build_receipt_body(
+        model_id="sdk-test", arch="llama", mode="exact",
+        weights_sha256="a" * 64, constants_sha256="b" * 64, constants_schema="bitexact.constants.v1",
+        prompt_token_ids=[1, 2, 3], max_new_tokens=4,
+        temperature_num=7, temperature_den=10, top_k=0, top_p_num=1, top_p_den=1, seed=0,
+        token_ids=[4, 5], logits_row_hashes=["c" * 64, "d" * 64],
+        engine_version="0.1.0", include_row_hashes=True,
+    )
+    signed = sign_receipt(body, priv)
+    assert verify_receipt_crypto(signed, expected_pubkey_hex=pub)["verdict"] == "SIGNATURE_VALID"
+    assert verify_receipt_crypto(signed, expected_pubkey_hex="f" * 64)["verdict"] == "PUBKEY_MISMATCH"
+
+    bad_merkle = copy.deepcopy(signed)
+    bad_merkle["execution"]["logits_row_hashes"][0] = "e" * 64
+    assert verify_receipt_crypto(bad_merkle)["verdict"] == "MERKLE_MISMATCH"
+
+    rec_path = tmp_path / "sdk.bxreceipt"
+    write_receipt(rec_path, signed)
+    script = f"""
+import sys
+sys.modules["torch"] = None
+sys.modules["numpy"] = None
+import bitexact
+from bitexact.cli import main
+rec = bitexact.read_receipt({str(rec_path)!r})
+assert bitexact.verify_receipt_crypto(rec, expected_pubkey_hex={pub!r})["verdict"] == "SIGNATURE_VALID"
+assert main(["verify", {str(rec_path)!r}, "--sig-only", "--pubkey", {pub!r}]) == 0
+assert main(["verify", {str(rec_path)!r}, "--sig-only", "--pubkey", {"0"*64!r}]) == 1
+print("CLI_ZERO_TORCH_OK")
+"""
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    assert "CLI_ZERO_TORCH_OK" in proc.stdout

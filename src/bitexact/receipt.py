@@ -211,6 +211,51 @@ def verify_signature(receipt):
         return False
 
 
+def verify_receipt_crypto(receipt, *, expected_pubkey_hex=None):
+    """Verify receipt schema, optional logits Merkle root, and Ed25519 signature (zero torch)."""
+    if isinstance(receipt, dict):
+        exe = receipt.get("execution")
+        if isinstance(exe, dict):
+            row_hashes = exe.get("logits_row_hashes")
+            tok_ids = exe.get("token_ids")
+            if row_hashes is not None and isinstance(tok_ids, list) and len(row_hashes) == len(tok_ids):
+                try:
+                    if merkle_root(row_hashes) != exe.get("logits_merkle_root"):
+                        return {
+                            "verdict": "MERKLE_MISMATCH",
+                            "error": "logits_row_hashes does not match logits_merkle_root",
+                        }
+                except ValueError as exc:
+                    return {"verdict": "INVALID_SCHEMA", "error": str(exc)}
+    try:
+        validate_receipt(receipt)
+    except ValueError as exc:
+        return {"verdict": "INVALID_SCHEMA", "error": str(exc)}
+
+    att = receipt.get("attestation")
+    if not isinstance(att, dict) or not verify_signature(receipt):
+        return {"verdict": "INVALID_SIGNATURE", "error": "missing or invalid Ed25519 attestation"}
+
+    if expected_pubkey_hex is not None and att["signer_pubkey_hex"] != expected_pubkey_hex.lower():
+        return {
+            "verdict": "PUBKEY_MISMATCH",
+            "error": "signer_pubkey_hex does not match expected public key",
+            "signer_pubkey_hex": att["signer_pubkey_hex"],
+        }
+
+    return {
+        "verdict": "SIGNATURE_VALID",
+        "schema": SCHEMA,
+        "receipt_hash": receipt_hash(receipt),
+        "model_id": receipt["model"]["model_id"],
+        "arch": receipt["model"]["arch"],
+        "constants_sha256": receipt["model"]["constants_sha256"],
+        "logits_merkle_root": receipt["execution"]["logits_merkle_root"],
+        "signer_pubkey_hex": att["signer_pubkey_hex"],
+        "tokens": len(receipt["execution"]["token_ids"]),
+    }
+
+
 def _is_nonneg_int(v):
     return type(v) is int and v >= 0
 

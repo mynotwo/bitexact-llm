@@ -65,7 +65,7 @@ format uses Python pickle. Public reproduction submissions should be JSON.
 Build one mode's constants:
 
 ```bash
-python examples/build_constants.py --model PATH/Llama-3.2-1B --mode exact --out exact_const.pt
+bitexact build --model PATH/Llama-3.2-1B --mode exact --out exact_const.safetensors
 ```
 
 Exact constants occupy about 4.8 GB; running the CPU engine requires additional
