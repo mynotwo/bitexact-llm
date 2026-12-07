@@ -169,16 +169,15 @@ def build_receipt_body(
     return validate_receipt(body)
 
 
-def sign_receipt(body, priv_hex):
-    """Sign an unsigned (or re-sign stripped) receipt body with raw Ed25519 private key hex."""
+def attest_object(body, domain_prefix, priv_hex):
+    """Attach a domain-separated Ed25519 attestation block to a canonical-JSON object."""
     unsigned = {k: v for k, v in body.items() if k != "attestation"}
-    validate_receipt(unsigned)
     if not isinstance(priv_hex, str) or not HEX64.fullmatch(priv_hex):
         raise ValueError("Ed25519 private key must be 64 lowercase hex characters")
     sk = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(priv_hex))
     pk_hex = sk.public_key().public_bytes_raw().hex()
-    sig_hex = sk.sign(DOMAIN_PREFIX + canonical_json(unsigned)).hex()
-    signed = {
+    sig_hex = sk.sign(domain_prefix + canonical_json(unsigned)).hex()
+    return {
         **unsigned,
         "attestation": {
             "alg": SIG_ALG,
@@ -186,13 +185,14 @@ def sign_receipt(body, priv_hex):
             "signature_hex": sig_hex,
         },
     }
-    return validate_receipt(signed)
 
 
-def verify_signature(receipt):
-    """Verify Ed25519 attestation on a receipt (zero torch dependencies)."""
-    att = receipt.get("attestation")
-    if not isinstance(att, dict):
+def verify_object_attestation(doc, domain_prefix):
+    """Verify domain-separated Ed25519 attestation on a JSON dict (zero torch)."""
+    if not isinstance(doc, dict):
+        return False
+    att = doc.get("attestation")
+    if not isinstance(att, dict) or set(att) != {"alg", "signer_pubkey_hex", "signature_hex"}:
         return False
     if att.get("alg") != SIG_ALG:
         return False
@@ -202,13 +202,25 @@ def verify_signature(receipt):
         return False
     if not isinstance(sig_hex, str) or not HEX128.fullmatch(sig_hex):
         return False
-    unsigned = {k: v for k, v in receipt.items() if k != "attestation"}
+    unsigned = {k: v for k, v in doc.items() if k != "attestation"}
     try:
         pk = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pk_hex))
-        pk.verify(bytes.fromhex(sig_hex), DOMAIN_PREFIX + canonical_json(unsigned))
+        pk.verify(bytes.fromhex(sig_hex), domain_prefix + canonical_json(unsigned))
         return True
     except (InvalidSignature, ValueError):
         return False
+
+
+def sign_receipt(body, priv_hex):
+    """Sign an unsigned (or re-sign stripped) receipt body with raw Ed25519 private key hex."""
+    unsigned = {k: v for k, v in body.items() if k != "attestation"}
+    validate_receipt(unsigned)
+    return validate_receipt(attest_object(unsigned, DOMAIN_PREFIX, priv_hex))
+
+
+def verify_signature(receipt):
+    """Verify Ed25519 attestation on a receipt (zero torch dependencies)."""
+    return verify_object_attestation(receipt, DOMAIN_PREFIX)
 
 
 def verify_receipt_crypto(receipt, *, expected_pubkey_hex=None):

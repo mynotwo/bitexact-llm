@@ -11,6 +11,7 @@ from typing import Any
 from bitexact import __version__, load
 from bitexact.constants_io import load_constants
 from bitexact.generate import iter_generate
+from bitexact.ledger import ReceiptLedger
 from bitexact.llama import arch_from_cfg
 from bitexact.receipt import (
     build_receipt_body,
@@ -105,6 +106,7 @@ def create_app(
     pub_hex=None,
     api_keys=None,
     usage_log=None,
+    ledger_path=None,
     cors_origins=None,
 ):
     """Build a FastAPI app wrapping `engine` with OpenAI-compatible endpoints and .bxreceipt attestation."""
@@ -143,6 +145,7 @@ def create_app(
     usage_path = Path(usage_log) if usage_log else None
     if usage_path is not None:
         usage_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger = ReceiptLedger(ledger_path) if ledger_path else None
 
     app = FastAPI(title="BitExact Verifiable Inference API", version=__version__)
     if cors_origins:
@@ -157,7 +160,7 @@ def create_app(
             allow_credentials=False,
             allow_methods=["GET", "POST", "OPTIONS"],
             allow_headers=["*"],
-            expose_headers=["X-BitExact-Receipt-Hash"],
+            expose_headers=["X-BitExact-Receipt-Hash", "X-BitExact-Ledger-Seq"],
         )
 
     def _auth_key_id(authorization: str | None = Header(default=None)):
@@ -221,6 +224,13 @@ def create_app(
         receipt: dict[str, Any]
         prompt_token_ids: list[int] | None = None
         require_signature: bool = False
+
+    class AuditExportReq(BaseModel):
+        profile: str = "eu-ai-act-art12"
+        model_id: str | None = None
+        key_id: str | None = None
+        since: str | None = None
+        until: str | None = None
 
     def _encode_prompt(prompt):
         if isinstance(prompt, list):
@@ -305,6 +315,7 @@ def create_app(
             receipt = _build_signed_receipt(
                 p_ids, max_tokens, tn, td, top_k, pn, pd, seed, toks, hashes, include_row_hashes, redact_prompt
             )
+            ledger_meta = ledger.append(receipt, key_id=key_id) if ledger is not None else None
             _log_usage(key_id, endpoint, len(p_ids), len(toks), receipt_hash(receipt))
             finish_reason = "stop" if (eos_id is not None and toks and toks[-1] == eos_id) else "length"
             final_choice = {"index": 0, "delta": {}, "finish_reason": finish_reason} if chat else {
@@ -314,6 +325,8 @@ def create_app(
                 "id": req_id, "object": obj_name, "created": created, "model": model_id,
                 "choices": [final_choice], "bitexact_receipt": receipt,
             }
+            if ledger_meta is not None:
+                final_chunk["ledger_seq"] = ledger_meta["seq"]
             yield f"data: {json.dumps(final_chunk)}\n\n"
             yield "data: [DONE]\n\n"
 
@@ -328,6 +341,7 @@ def create_app(
             "mode": mode,
             "constants_sha256": constants_sha,
             "pubkey_ed25519": pub_hex,
+            "ledger_enabled": ledger is not None,
         }
 
     @app.get("/v1/models")
@@ -361,6 +375,7 @@ def create_app(
             req.seed, req.include_row_hashes, req.redact_prompt,
         )
         r_hash = receipt_hash(receipt)
+        ledger_meta = ledger.append(receipt, key_id=key_id) if ledger is not None else None
         _log_usage(key_id, "/v1/completions", len(p_ids), len(toks), r_hash)
         payload = {
             "id": f"cmpl-{receipt['receipt_id']}",
@@ -375,7 +390,10 @@ def create_app(
             },
             "bitexact_receipt": receipt,
         }
-        return JSONResponse(payload, headers={"X-BitExact-Receipt-Hash": r_hash})
+        headers = {"X-BitExact-Receipt-Hash": r_hash}
+        if ledger_meta is not None:
+            headers["X-BitExact-Ledger-Seq"] = str(ledger_meta["seq"])
+        return JSONResponse(payload, headers=headers)
 
     @app.post("/v1/chat/completions")
     def chat_completions(req: ChatReq, response: Response, key_id: str = Depends(_auth_key_id)):
@@ -394,6 +412,7 @@ def create_app(
             req.seed, req.include_row_hashes, req.redact_prompt,
         )
         r_hash = receipt_hash(receipt)
+        ledger_meta = ledger.append(receipt, key_id=key_id) if ledger is not None else None
         _log_usage(key_id, "/v1/chat/completions", len(p_ids), len(toks), r_hash)
         payload = {
             "id": f"chatcmpl-{receipt['receipt_id']}",
@@ -412,7 +431,10 @@ def create_app(
             },
             "bitexact_receipt": receipt,
         }
-        return JSONResponse(payload, headers={"X-BitExact-Receipt-Hash": r_hash})
+        headers = {"X-BitExact-Receipt-Hash": r_hash}
+        if ledger_meta is not None:
+            headers["X-BitExact-Ledger-Seq"] = str(ledger_meta["seq"])
+        return JSONResponse(payload, headers=headers)
 
     @app.post("/v1/verify")
     def verify_endpoint(req: VerifyReq, key_id: str = Depends(_auth_key_id)):
@@ -425,6 +447,53 @@ def create_app(
             )
         _log_usage(key_id, "/v1/verify", 0, int(res.get("positions") or 0), verdict=res.get("verdict"))
         return res
+
+    @app.get("/v1/receipts")
+    def list_receipts(
+        model_id: str | None = None,
+        key_filter: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        key_id: str = Depends(_auth_key_id),
+    ):
+        if ledger is None:
+            raise HTTPException(status_code=503, detail="WORM ledger is not enabled")
+        items = ledger.list(
+            model_id=model_id,
+            key_id=key_filter,
+            since=since,
+            until=until,
+            limit=max(1, min(limit, 1000)),
+            offset=max(0, offset),
+        )
+        return {"head": ledger.head(), "items": items}
+
+    @app.get("/v1/receipts/{receipt_id}")
+    def get_receipt(receipt_id: str, key_id: str = Depends(_auth_key_id)):
+        if ledger is None:
+            raise HTTPException(status_code=503, detail="WORM ledger is not enabled")
+        item = ledger.get(receipt_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"receipt not found: {receipt_id}")
+        return item
+
+    @app.post("/v1/audit/export")
+    def export_audit(req: AuditExportReq, key_id: str = Depends(_auth_key_id)):
+        if ledger is None:
+            raise HTTPException(status_code=503, detail="WORM ledger is not enabled")
+        try:
+            return ledger.export_audit_bundle(
+                priv_hex=priv_hex,
+                profile=req.profile,
+                model_id=req.model_id,
+                key_id=req.key_id,
+                since=req.since,
+                until=req.until,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app
 
@@ -478,6 +547,7 @@ def run_server(args):
         pub_hex=pub_hex,
         api_keys=getattr(args, "api_keys", None) or os.environ.get("BITEXACT_API_KEYS"),
         usage_log=getattr(args, "usage_log", None) or os.environ.get("BITEXACT_USAGE_LOG"),
+        ledger_path=getattr(args, "ledger", None) or os.environ.get("BITEXACT_LEDGER_PATH"),
         cors_origins=getattr(args, "cors_origins", None) or os.environ.get("BITEXACT_CORS_ORIGINS"),
     )
     uvicorn.run(app, host=args.host, port=args.port)

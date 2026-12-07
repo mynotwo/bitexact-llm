@@ -13,7 +13,7 @@ COPY src ./src
 
 RUN pip install --no-cache-dir -e ".[triton,serve]" && \
     useradd --create-home --shell /bin/bash bitexact && \
-    mkdir -p /data/constants /data/keys /data/logs && \
+    mkdir -p /data/constants /data/keys /data/logs /data/ledger && \
     chown -R bitexact:bitexact /app /data
 
 USER bitexact
@@ -28,4 +28,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 #   -v /path/to/signing_key.json:/data/keys/signing.json:ro
 #   -e BITEXACT_API_KEYS="partner1:secret1"
 ENTRYPOINT ["bitexact", "serve"]
-CMD ["--const", "/data/constants/model.safetensors", "--tokenizer", "/data/tokenizer", "--signing-key", "/data/keys/signing.json", "--device", "cuda:0", "--host", "0.0.0.0", "--port", "8000", "--usage-log", "/data/logs/usage.jsonl", "--cors-origins", "*"]
+CMD ["--const", "/data/constants/model.safetensors", "--tokenizer", "/data/tokenizer", "--signing-key", "/data/keys/signing.json", "--device", "cuda:0", "--host", "0.0.0.0", "--port", "8000", "--usage-log", "/data/logs/usage.jsonl", "--ledger", "/data/ledger/receipts.db", "--cors-origins", "*"]

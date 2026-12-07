@@ -49,3 +49,4 @@ modal deploy deploy/modal_app.py
   - `POST /v1/chat/completions` and `POST /v1/completions` (streaming & non-streaming): returns `bitexact_receipt` and `X-BitExact-Receipt-Hash`.
   - `POST /v1/verify`: single-pass teacher-forced prefill verification.
 - **Metering log (`--usage-log` / `BITEXACT_USAGE_LOG`)**: appends one JSONL row per call with `ts`, `key_id`, `endpoint`, `model_id`, `prompt_tokens`, `completion_tokens`, `receipt_hash`, and `verdict`.
+- **WORM Compliance Ledger (`--ledger` / `BITEXACT_LEDGER_PATH`)**: records every issued `.bxreceipt` in an append-only hash-chained SQLite WORM database (`BEFORE UPDATE`/`DELETE` aborted), exposes authenticated compliance endpoints (`GET /v1/receipts`, `GET /v1/receipts/{receipt_id}`, `POST /v1/audit/export` returning signed `bitexact.audit_bundle.v1` for `eu-ai-act-art12`, `sr-26-2`, or `hipaa`), and validates offline with `bitexact audit verify bundle.json --sig-only` (zero PyTorch) or full model replay.

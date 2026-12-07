@@ -92,6 +92,16 @@ bitexact serve \
 
 # 4. Audit any saved receipt years later on CPU
 bitexact verify receipt.bxreceipt --const qwen3-8b.safetensors --require-signature
+
+# 5. Enterprise WORM compliance ledger + signed EU AI Act / SR 26-2 / HIPAA audit export
+bitexact serve --const qwen3-8b.safetensors --signing-key signing.json --ledger receipts.db
+bitexact audit export --ledger receipts.db --signing-key signing.json --profile eu-ai-act-art12 --out bundle.json
+bitexact audit verify bundle.json --sig-only   # zero-torch chain & signature verification
+
+# 6. Fraud-proof per-layer bisection (isolate faulty layer in log2(L) steps, arbitrate in 1 layer)
+bitexact bisect trace --const qwen3-8b.safetensors --tokens 1,42,99 --out prover.trace.json
+bitexact bisect compare prover.trace.json challenger.trace.json
+bitexact bisect arbitrate --const qwen3-8b.safetensors --prover prover.trace.json --challenger challenger.trace.json --tokens 1,42,99
 ```
 
 For Docker BYOC containers and Modal serverless H100 deployment, see [docs/CLOUD_DEPLOY.md](docs/CLOUD_DEPLOY.md).
@@ -161,11 +171,14 @@ You can also inspect real H100-signed `.bxreceipt` files client-side via WebCryp
 | [`src/bitexact/exact/`](src/bitexact/exact/) | Core engine: BF16 3-limb + sparse residual weights, fixed-point ops, Triton/cuBLAS/CPU backends |
 | [`src/bitexact/sampling.py`](src/bitexact/sampling.py) | Deterministic tie-free integer `top_k`, `top_p`, and PCG64 Gumbel-max sampling |
 | [`src/bitexact/verify.py`](src/bitexact/verify.py) | Single-pass teacher-forced prefill verification (`VERIFIED`, `LOGITS_MISMATCH`, `TOKEN_MISMATCH`, `INVALID_SIGNATURE`) |
-| [`src/bitexact/serve.py`](src/bitexact/serve.py) | OpenAI-compatible HTTP server with Bearer auth, CORS, SSE streaming, and JSONL usage metering |
-| [`src/bitexact/cli.py`](src/bitexact/cli.py) | Unified `bitexact` CLI (`build`, `keygen`, `serve`, `verify`, `convert`, `self-check`, `record`, `compare`) |
+| [`src/bitexact/serve.py`](src/bitexact/serve.py) | OpenAI-compatible HTTP server with Bearer auth, WORM `/v1/receipts` + `/v1/audit/export`, and JSONL metering |
+| [`src/bitexact/ledger.py`](src/bitexact/ledger.py) | Zero-torch append-only SHA-256 hash-chained SQLite WORM ledger & signed regulatory audit bundles |
+| [`src/bitexact/bisect.py`](src/bitexact/bisect.py) | Per-layer `bitexact.trace.v1` residual commitments, binary-search localization & single-layer arbitration |
+| [`src/bitexact/cli.py`](src/bitexact/cli.py) | Unified `bitexact` CLI (`build`, `keygen`, `serve`, `verify`, `audit`, `bisect`, `convert`, `self-check`, `record`, `compare`) |
 | [`deploy/`](deploy/) | Production CUDA `Dockerfile` and Modal serverless H100 app |
 | [`docs/demo/`](docs/demo/) | Standalone WebCrypto browser `.bxreceipt` verifier preloaded with H100 receipts |
 | [`benchmarks/verify_suite.py`](benchmarks/verify_suite.py) | Reproducible multi-model H100 ↔ CPU + FP32/BF16 comparison suite |
+| [`benchmarks/bisect_bench.py`](benchmarks/bisect_bench.py) | Reproducible GPU ↔ CPU per-layer trace & single-layer arbitration speedup benchmark |
 | [`examples/`](examples/) | End-to-end client, generation, and constants-building scripts |
 
 ---

@@ -24,6 +24,6 @@ Turn the research engine into an installable, OpenAI-compatible verifiable infer
 - [ ] **Commercial Outreach & Hosted Endpoint Activation**: Provision public hosted endpoint and execute DeAI (`Prime Intellect`, `EigenCloud`, `Gensyn`, `Ritual`) + regulated enterprise design-partner outreach.
 
 ## Milestone 3 — Enterprise Compliance Control Plane & Scale (Weeks 7–12)
-- [ ] **Enterprise BYOC / VPC Compliance Gateway**: Docker/Helm deployable gateway with WORM receipt ledger, one-click regulatory audit exports, deterministic JSON/tool-calling grammar constraints, and multi-step agent counterfactual replay.
-- [ ] **Multi-GPU & Frontier Scale**: High-throughput bit-identical `TP > 1` exact inference for 32B/70B and MoE models; Blackwell/ROCm parity validation.
-- [ ] **Fraud-Proof Bisection Protocol**: Per-layer intermediate-state commitment API enabling single-layer ZK or optimistic dispute resolution.
+- [x] **Enterprise WORM Compliance Ledger & Audit Export (`bitexact.ledger`, `/v1/receipts`, `/v1/audit/export`, `bitexact audit`)**: Append-only SHA-256 hash-chained SQLite WORM ledger (update/delete triggers aborted), Ed25519-signed regulatory bundles (`eu-ai-act-art12`, `sr-26-2`, `hipaa`, `general`), and zero-torch `--sig-only` bundle verification.
+- [x] **Fraud-Proof Bisection Protocol (`bitexact.bisect`, `bitexact bisect`)**: Per-layer `int64` residual-stream commitments (`bitexact.trace.v1`), binary-search layer localization (`embedding` / `layer:k` / `lm_head`), and O(1) single-layer dispute arbitration (`arbitrate_dispute`, verified bit-identical per layer on synthetic Llama & Qwen3; real H100↔CPU multi-layer benchmark queued in `benchmarks/bisect_bench.py`).
+- [ ] **Remaining Enterprise & Frontier Scale**: Kubernetes/Helm charts, deterministic JSON/tool-calling grammar constraints, multi-GPU `TP > 1` exact inference (32B/70B/MoE), and Blackwell/ROCm parity validation.
