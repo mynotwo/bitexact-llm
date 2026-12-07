@@ -62,12 +62,17 @@ def gumbel(raw, lnt, bits):
     return rsh(-lna, FL - bits)
 
 
-def _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr):
+def _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr, allowed_mask=None):
     """Exact deterministic candidate mask [M, V] (bool) for top_k and/or nucleus top_p."""
     vocab = logits.shape[-1]
     if vocab > (1 << 20):
         raise ValueError("vocabulary exceeds 2^20 deterministic sort bound")
-    if logits.numel() and int(logits.abs().amax()) >= (1 << 42):
+    active = (
+        torch.where(allowed_mask, logits.long(), torch.zeros_like(logits, dtype=torch.long))
+        if allowed_mask is not None
+        else logits
+    )
+    if active.numel() and int(active.abs().amax()) >= (1 << 42):
         raise ValueError("logit magnitude exceeds deterministic sort bound")
     if top_k < 0:
         raise ValueError("top_k must be non-negative")
@@ -76,9 +81,12 @@ def _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr):
 
     idx = torch.arange(vocab, device=logits.device, dtype=torch.long)
     key = (logits.long() << 20) - idx
+    if allowed_mask is not None:
+        key = torch.where(allowed_mask, key, torch.full_like(key, torch.iinfo(torch.int64).min))
     order = torch.argsort(key, dim=-1, descending=True)
     k = min(top_k, vocab) if top_k > 0 else vocab
     top_order = order[:, :k]
+    sorted_allowed = torch.gather(allowed_mask, -1, top_order) if allowed_mask is not None else None
 
     if top_p_num < top_p_den:
         if exp2_lut is None:
@@ -90,6 +98,8 @@ def _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr):
         scaled_diff = rdiv(diff * td, torch.full_like(diff, tn))
         t = rshc(scaled_diff * L2E30, fr + 30 - FT2).clamp(max=48 << FT2)
         w = exp2neg_lut(t, exp2_lut.to(logits.device), 22)
+        if sorted_allowed is not None:
+            w = w * sorted_allowed.long()
         cum = torch.cumsum(w, dim=-1)
         total = cum[:, -1:]
         cum_prev = cum - w
@@ -98,18 +108,29 @@ def _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr):
     else:
         keep_sorted = torch.ones_like(top_order, dtype=torch.bool)
 
+    if sorted_allowed is not None:
+        keep_sorted = keep_sorted & sorted_allowed
     return torch.zeros_like(logits, dtype=torch.bool).scatter_(-1, top_order, keep_sorted)
 
 
-def sample(logits, tn, td, g=None, top_k=0, top_p_num=1, top_p_den=1, exp2_lut=None, fr=24):
+def sample(logits, tn, td, g=None, top_k=0, top_p_num=1, top_p_den=1, exp2_lut=None, fr=24, allowed_mask=None):
     """Greedy (tn = 0) or Gumbel-max at T = tn / td: first argmax of round(l * td / tn) + g, with optional
-    deterministic integer top_k and top_p = top_p_num / top_p_den filtering."""
+    deterministic integer top_k, top_p = top_p_num / top_p_den, and grammar `allowed_mask` filtering."""
+    if allowed_mask is not None and not bool(allowed_mask.any(-1).all()):
+        raise ValueError("constraint left no allowed tokens")
     if tn == 0:
-        return first_argmax(logits)
+        masked = (
+            torch.where(allowed_mask, logits, torch.full_like(logits, MASK_SCORE))
+            if allowed_mask is not None
+            else logits
+        )
+        return first_argmax(masked)
     scores = rdiv(logits * td, torch.full_like(logits[:, :1], tn)) + g
     if top_k > 0 or top_p_num < top_p_den:
-        allowed = _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr)
+        allowed = _allowed_mask(logits, tn, td, top_k, top_p_num, top_p_den, exp2_lut, fr, allowed_mask=allowed_mask)
         scores = torch.where(allowed, scores, torch.full_like(scores, MASK_SCORE))
+    elif allowed_mask is not None:
+        scores = torch.where(allowed_mask, scores, torch.full_like(scores, MASK_SCORE))
     return first_argmax(scores)
 
 

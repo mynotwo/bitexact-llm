@@ -1,0 +1,35 @@
+{{- if .Values.persistence.constants.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "bitexact.fullname" . }}-constants
+  labels:
+    {{- include "bitexact.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.persistence.constants.accessMode }}
+  {{- if .Values.persistence.constants.storageClassName }}
+  storageClassName: {{ .Values.persistence.constants.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.constants.size }}
+{{- end }}
+---
+{{- if .Values.persistence.ledger.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "bitexact.fullname" . }}-ledger
+  labels:
+    {{- include "bitexact.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.persistence.ledger.accessMode }}
+  {{- if .Values.persistence.ledger.storageClassName }}
+  storageClassName: {{ .Values.persistence.ledger.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.ledger.size }}
+{{- end }}

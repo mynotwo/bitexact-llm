@@ -204,3 +204,117 @@ def test_serve_worm_ledger_endpoints(tmp_path):
     tmp_bundle = tmp_path / "srv_bundle.json"
     write_audit_bundle(tmp_bundle, bundle)
     assert main(["audit", "verify", str(tmp_bundle), "--synthetic", "--pubkey", pub]) == 0
+
+
+def test_agent_session_trace_metrics_and_schema_migration(tmp_path):
+    consts = synthetic.constants()
+    engine = load(consts, "cpu")
+    priv, pub = generate_keypair()
+
+    # Simulate an older WORM DB lacking session_id / parent_receipt_hash columns to verify smooth migration.
+    legacy_db = tmp_path / "legacy_worm.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.executescript(
+        """
+        CREATE TABLE ledger_entries (
+            seq INTEGER PRIMARY KEY,
+            receipt_id TEXT NOT NULL UNIQUE,
+            receipt_hash TEXT NOT NULL,
+            prev_entry_hash TEXT NOT NULL,
+            entry_hash TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            arch TEXT NOT NULL,
+            receipt_json TEXT NOT NULL
+        );
+        """
+    )
+    conn.close()
+
+    app = create_app(
+        engine,
+        const_meta={
+            "cfg": consts.get("cfg") or {},
+            "arch": engine.arch,
+            "mode": "exact",
+            "weights_sha256": consts["weights_sha256"],
+            "constants_sha256": consts["sha256"],
+            "constants_schema": "bitexact.constants.v1",
+        },
+        model_id="synthetic-llama",
+        priv_hex=priv,
+        pub_hex=pub,
+        api_keys="agent:sk-agent,auditor:sk-audit",
+        ledger_path=legacy_db,
+    )
+    client = TestClient(app)
+    sid = "loan-workflow-42"
+
+    s1 = client.post(
+        "/v1/completions",
+        headers={"Authorization": "Bearer sk-agent", "X-BitExact-Session-Id": sid},
+        json={"prompt": synthetic.PROMPTS[0], "max_tokens": 3, "temperature": 0.0},
+    )
+    assert s1.status_code == 200 and s1.headers["X-BitExact-Session-Id"] == sid
+    h1 = s1.headers["X-BitExact-Receipt-Hash"]
+
+    s2 = client.post(
+        "/v1/completions",
+        headers={
+            "Authorization": "Bearer sk-agent",
+            "X-BitExact-Session-Id": sid,
+            "X-BitExact-Parent-Receipt-Hash": h1,
+        },
+        json={"prompt": synthetic.PROMPTS[1], "max_tokens": 3, "temperature": 0.0},
+    )
+    assert s2.status_code == 200
+    h2 = s2.headers["X-BitExact-Receipt-Hash"]
+
+    s3 = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": "Bearer sk-agent"},
+        json={
+            "messages": [{"role": "user", "content": "final decision"}],
+            "max_tokens": 3,
+            "session_id": sid,
+            "parent_receipt_hash": h2,
+        },
+    )
+    assert s3.status_code == 200
+
+    # Unknown parent_receipt_hash must fail closed with HTTP 400
+    bad_parent = client.post(
+        "/v1/completions",
+        headers={"Authorization": "Bearer sk-agent"},
+        json={
+            "prompt": synthetic.PROMPTS[0],
+            "max_tokens": 2,
+            "session_id": sid,
+            "parent_receipt_hash": "f" * 64,
+        },
+    )
+    assert bad_parent.status_code == 400
+
+    trace = client.get(f"/v1/sessions/{sid}/trace", headers={"Authorization": "Bearer sk-audit"})
+    assert trace.status_code == 200
+    tr = trace.json()
+    assert tr["step_count"] == 3 and tr["chain_intact"] is True
+    assert tr["entries"][1]["parent_receipt_hash"] == h1
+    assert tr["entries"][2]["parent_receipt_hash"] == h2
+
+    # Session-scoped audit bundle export & zero-torch verification
+    exp = client.post(
+        "/v1/audit/export",
+        headers={"Authorization": "Bearer sk-audit"},
+        json={"profile": "eu-ai-act-art12", "session_id": sid},
+    )
+    assert exp.status_code == 200
+    bundle = exp.json()
+    assert bundle["chain"]["entry_count"] == 3 and bundle["chain"]["complete_chain"] is False
+    assert verify_audit_bundle(bundle, expected_pubkey_hex=pub, require_signature=True)["verdict"] == "BUNDLE_VALID"
+
+    # Prometheus /metrics endpoint
+    met = client.get("/metrics")
+    assert met.status_code == 200 and "bitexact_ledger_entries_total 3" in met.text
+    assert 'bitexact_requests_total{endpoint="/v1/completions"}' in met.text

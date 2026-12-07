@@ -123,6 +123,7 @@ def build_receipt_body(
     git_rev=None,
     include_row_hashes=False,
     redact_prompt=False,
+    constraint_sha256=None,
     receipt_id=None,
     created_at=None,
 ):
@@ -139,6 +140,21 @@ def build_receipt_body(
     }
     if include_row_hashes:
         execution["logits_row_hashes"] = list(logits_row_hashes)
+    req_body = {
+        "prompt_token_ids": None if redact_prompt else list(prompt_token_ids),
+        "prompt_sha256": p_sha,
+        "max_new_tokens": max_new_tokens,
+        "sampling": {
+            "temperature_num": temperature_num,
+            "temperature_den": temperature_den,
+            "top_k": top_k,
+            "top_p_num": top_p_num,
+            "top_p_den": top_p_den,
+            "seed": seed,
+        },
+    }
+    if constraint_sha256 is not None:
+        req_body["constraint_sha256"] = constraint_sha256
     body = {
         "schema": SCHEMA,
         "receipt_id": receipt_id or str(uuid.uuid4()),
@@ -151,19 +167,7 @@ def build_receipt_body(
             "constants_sha256": constants_sha256,
             "constants_schema": constants_schema,
         },
-        "request": {
-            "prompt_token_ids": None if redact_prompt else list(prompt_token_ids),
-            "prompt_sha256": p_sha,
-            "max_new_tokens": max_new_tokens,
-            "sampling": {
-                "temperature_num": temperature_num,
-                "temperature_den": temperature_den,
-                "top_k": top_k,
-                "top_p_num": top_p_num,
-                "top_p_den": top_p_den,
-                "seed": seed,
-            },
-        },
+        "request": req_body,
         "execution": execution,
     }
     return validate_receipt(body)
@@ -311,9 +315,13 @@ def validate_receipt(receipt):
         raise ValueError("invalid constants_schema")
 
     req = receipt["request"]
-    r_fields = {"prompt_token_ids", "prompt_sha256", "max_new_tokens", "sampling"}
-    if not isinstance(req, dict) or set(req) != r_fields:
+    r_req = {"prompt_token_ids", "prompt_sha256", "max_new_tokens", "sampling"}
+    r_all = r_req | {"constraint_sha256"}
+    if not isinstance(req, dict) or not r_req.issubset(req) or not set(req).issubset(r_all):
         raise ValueError("invalid request fields")
+    if "constraint_sha256" in req:
+        if not isinstance(req["constraint_sha256"], str) or not HEX64.fullmatch(req["constraint_sha256"]):
+            raise ValueError("invalid constraint_sha256")
     if not isinstance(req["prompt_sha256"], str) or not HEX64.fullmatch(req["prompt_sha256"]):
         raise ValueError("invalid prompt_sha256")
     ptoks = req["prompt_token_ids"]

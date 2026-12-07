@@ -24,7 +24,10 @@ GENESIS_HASH = "0" * 64
 PROFILES = ("eu-ai-act-art12", "sr-26-2", "hipaa", "general")
 
 
-def _compute_entry_hash(*, seq, receipt_id, r_hash, prev_entry_hash, recorded_at, key_id, model_id, arch):
+def _compute_entry_hash(
+    *, seq, receipt_id, r_hash, prev_entry_hash, recorded_at, key_id, model_id, arch,
+    session_id=None, parent_receipt_hash=None,
+):
     payload = {
         "arch": arch,
         "key_id": key_id,
@@ -35,6 +38,10 @@ def _compute_entry_hash(*, seq, receipt_id, r_hash, prev_entry_hash, recorded_at
         "recorded_at": recorded_at,
         "seq": seq,
     }
+    if session_id is not None:
+        payload["session_id"] = session_id
+    if parent_receipt_hash is not None:
+        payload["parent_receipt_hash"] = parent_receipt_hash
     return hashlib.sha256(canonical_json(payload)).hexdigest()
 
 
@@ -64,6 +71,8 @@ class ReceiptLedger:
                     key_id TEXT NOT NULL,
                     model_id TEXT NOT NULL,
                     arch TEXT NOT NULL,
+                    session_id TEXT,
+                    parent_receipt_hash TEXT,
                     receipt_json TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_ledger_model ON ledger_entries(model_id, seq);
@@ -80,13 +89,25 @@ class ReceiptLedger:
                 END;
                 """
             )
+            cols = {row[1] for row in self._conn.execute("PRAGMA table_info(ledger_entries)").fetchall()}
+            if "session_id" not in cols:
+                self._conn.execute("ALTER TABLE ledger_entries ADD COLUMN session_id TEXT")
+            if "parent_receipt_hash" not in cols:
+                self._conn.execute("ALTER TABLE ledger_entries ADD COLUMN parent_receipt_hash TEXT")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ledger_session ON ledger_entries(session_id, seq)"
+            )
 
     def close(self):
         with self._lock:
             self._conn.close()
 
-    def append(self, receipt, *, key_id="anonymous"):
+    def append(self, receipt, *, key_id="anonymous", session_id=None, parent_receipt_hash=None):
         validate_receipt(receipt)
+        if parent_receipt_hash is not None and (
+            not isinstance(parent_receipt_hash, str) or not HEX64.fullmatch(parent_receipt_hash)
+        ):
+            raise ValueError("invalid parent_receipt_hash")
         r_id = receipt["receipt_id"]
         r_hash = receipt_hash(receipt)
         recorded_at = utc_now_rfc3339()
@@ -97,6 +118,13 @@ class ReceiptLedger:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                if parent_receipt_hash is not None:
+                    parent_row = self._conn.execute(
+                        "SELECT 1 FROM ledger_entries WHERE receipt_hash = ? LIMIT 1",
+                        (parent_receipt_hash,),
+                    ).fetchone()
+                    if parent_row is None:
+                        raise ValueError(f"unknown parent_receipt_hash: {parent_receipt_hash}")
                 row = self._conn.execute(
                     "SELECT seq, entry_hash FROM ledger_entries ORDER BY seq DESC LIMIT 1"
                 ).fetchone()
@@ -111,22 +139,27 @@ class ReceiptLedger:
                     key_id=key_id,
                     model_id=model_id,
                     arch=arch,
+                    session_id=session_id,
+                    parent_receipt_hash=parent_receipt_hash,
                 )
                 self._conn.execute(
                     """
                     INSERT INTO ledger_entries(
                         seq, receipt_id, receipt_hash, prev_entry_hash, entry_hash,
-                        recorded_at, key_id, model_id, arch, receipt_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        recorded_at, key_id, model_id, arch, session_id, parent_receipt_hash, receipt_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (next_seq, r_id, r_hash, prev_hash, entry_hash, recorded_at, key_id, model_id, arch, r_json),
+                    (
+                        next_seq, r_id, r_hash, prev_hash, entry_hash,
+                        recorded_at, key_id, model_id, arch, session_id, parent_receipt_hash, r_json,
+                    ),
                 )
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
 
-        return {
+        out = {
             "seq": next_seq,
             "receipt_id": r_id,
             "receipt_hash": r_hash,
@@ -137,6 +170,11 @@ class ReceiptLedger:
             "model_id": model_id,
             "arch": arch,
         }
+        if session_id is not None:
+            out["session_id"] = session_id
+        if parent_receipt_hash is not None:
+            out["parent_receipt_hash"] = parent_receipt_hash
+        return out
 
     def head(self):
         with self._lock:
@@ -158,14 +196,14 @@ class ReceiptLedger:
             row = self._conn.execute(
                 """
                 SELECT seq, recorded_at, key_id, model_id, arch, receipt_hash,
-                       prev_entry_hash, entry_hash, receipt_json
+                       prev_entry_hash, entry_hash, session_id, parent_receipt_hash, receipt_json
                 FROM ledger_entries WHERE receipt_id = ?
                 """,
                 (receipt_id,),
             ).fetchone()
         if row is None:
             return None
-        return {
+        out = {
             "seq": row[0],
             "recorded_at": row[1],
             "key_id": row[2],
@@ -174,10 +212,17 @@ class ReceiptLedger:
             "receipt_hash": row[5],
             "prev_entry_hash": row[6],
             "entry_hash": row[7],
-            "receipt": json.loads(row[8], object_pairs_hook=_unique_keys),
+            "receipt": json.loads(row[10], object_pairs_hook=_unique_keys),
         }
+        if row[8] is not None:
+            out["session_id"] = row[8]
+        if row[9] is not None:
+            out["parent_receipt_hash"] = row[9]
+        return out
 
-    def _query_rows(self, *, model_id=None, key_id=None, since=None, until=None, limit=None, offset=0):
+    def _query_rows(
+        self, *, model_id=None, key_id=None, session_id=None, since=None, until=None, limit=None, offset=0
+    ):
         clauses, params = [], []
         if model_id is not None:
             clauses.append("model_id = ?")
@@ -185,6 +230,9 @@ class ReceiptLedger:
         if key_id is not None:
             clauses.append("key_id = ?")
             params.append(key_id)
+        if session_id is not None:
+            clauses.append("session_id = ?")
+            params.append(session_id)
         if since is not None:
             clauses.append("recorded_at >= ?")
             params.append(since)
@@ -194,7 +242,8 @@ class ReceiptLedger:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = (
             "SELECT seq, receipt_id, receipt_hash, prev_entry_hash, entry_hash, "
-            f"recorded_at, key_id, model_id, arch, receipt_json FROM ledger_entries {where} ORDER BY seq ASC"
+            "recorded_at, key_id, model_id, arch, session_id, parent_receipt_hash, receipt_json "
+            f"FROM ledger_entries {where} ORDER BY seq ASC"
         )
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
@@ -202,12 +251,14 @@ class ReceiptLedger:
         with self._lock:
             return self._conn.execute(sql, tuple(params)).fetchall()
 
-    def list(self, *, model_id=None, key_id=None, since=None, until=None, limit=100, offset=0):
+    def list(self, *, model_id=None, key_id=None, session_id=None, since=None, until=None, limit=100, offset=0):
         rows = self._query_rows(
-            model_id=model_id, key_id=key_id, since=since, until=until, limit=limit, offset=offset
+            model_id=model_id, key_id=key_id, session_id=session_id,
+            since=since, until=until, limit=limit, offset=offset,
         )
-        return [
-            {
+        items = []
+        for r in rows:
+            item = {
                 "seq": r[0],
                 "receipt_id": r[1],
                 "receipt_hash": r[2],
@@ -218,15 +269,55 @@ class ReceiptLedger:
                 "model_id": r[7],
                 "arch": r[8],
             }
-            for r in rows
-        ]
+            if r[9] is not None:
+                item["session_id"] = r[9]
+            if r[10] is not None:
+                item["parent_receipt_hash"] = r[10]
+            items.append(item)
+        return items
+
+    def get_session_trace(self, session_id):
+        """Return ordered causal steps for `session_id` and validate parent pointers."""
+        rows = self._query_rows(session_id=session_id)
+        seen_hashes = set()
+        chain_intact = True
+        entries = []
+        for idx, r in enumerate(rows):
+            seq, r_id, r_hash, prev_h, entry_h, rec_at, kid, mid, arch, sid, parent_h, r_json = r
+            if parent_h is not None:
+                if parent_h not in seen_hashes:
+                    chain_intact = False
+            elif idx > 0:
+                chain_intact = False
+            seen_hashes.add(r_hash)
+            entries.append({
+                "step": idx,
+                "seq": seq,
+                "receipt_id": r_id,
+                "receipt_hash": r_hash,
+                "prev_entry_hash": prev_h,
+                "entry_hash": entry_h,
+                "recorded_at": rec_at,
+                "key_id": kid,
+                "model_id": mid,
+                "arch": arch,
+                "session_id": sid,
+                "parent_receipt_hash": parent_h,
+                "receipt": json.loads(r_json, object_pairs_hook=_unique_keys),
+            })
+        return {
+            "session_id": session_id,
+            "step_count": len(entries),
+            "chain_intact": chain_intact and len(entries) > 0,
+            "entries": entries,
+        }
 
     def verify_chain(self, *, require_signatures=False, expected_pubkey_hex=None):
         rows = self._query_rows()
         expected_prev = GENESIS_HASH
         expected_seq = 1
         for r in rows:
-            seq, r_id, r_hash_db, prev_h, entry_h, rec_at, key_id, model_id, arch, r_json = r
+            seq, r_id, r_hash_db, prev_h, entry_h, rec_at, key_id, model_id, arch, sid, parent_h, r_json = r
             if seq != expected_seq:
                 return {"verdict": "CHAIN_BROKEN", "broken_seq": seq, "error": f"expected seq {expected_seq}"}
             if prev_h != expected_prev:
@@ -245,6 +336,7 @@ class ReceiptLedger:
             want_h = _compute_entry_hash(
                 seq=seq, receipt_id=r_id, r_hash=r_hash_db, prev_entry_hash=prev_h,
                 recorded_at=rec_at, key_id=key_id, model_id=model_id, arch=arch,
+                session_id=sid, parent_receipt_hash=parent_h,
             )
             if want_h != entry_h:
                 return {"verdict": "CHAIN_BROKEN", "broken_seq": seq, "error": "entry_hash mismatch"}
@@ -259,24 +351,30 @@ class ReceiptLedger:
         profile="eu-ai-act-art12",
         model_id=None,
         key_id=None,
+        session_id=None,
         since=None,
         until=None,
     ):
         if profile not in PROFILES:
             raise ValueError(f"unsupported compliance profile: {profile}")
-        rows = self._query_rows(model_id=model_id, key_id=key_id, since=since, until=until)
+        rows = self._query_rows(model_id=model_id, key_id=key_id, session_id=session_id, since=since, until=until)
         entries = []
         for r in rows:
-            seq, _, _, prev_h, entry_h, rec_at, kid, _, _, r_json = r
-            entries.append({
+            seq, _, _, prev_h, entry_h, rec_at, kid, _, _, sid, parent_h, r_json = r
+            item = {
                 "seq": seq,
                 "recorded_at": rec_at,
                 "key_id": kid,
                 "prev_entry_hash": prev_h,
                 "entry_hash": entry_h,
                 "receipt": json.loads(r_json, object_pairs_hook=_unique_keys),
-            })
-        complete = model_id is None and key_id is None and since is None and until is None
+            }
+            if sid is not None:
+                item["session_id"] = sid
+            if parent_h is not None:
+                item["parent_receipt_hash"] = parent_h
+            entries.append(item)
+        complete = model_id is None and key_id is None and session_id is None and since is None and until is None
         chain_meta = {
             "complete_chain": complete,
             "entry_count": len(entries),
@@ -370,6 +468,8 @@ def verify_audit_bundle(bundle, *, expected_pubkey_hex=None, require_signature=F
             key_id=entry["key_id"],
             model_id=rec["model"]["model_id"],
             arch=rec["model"]["arch"],
+            session_id=entry.get("session_id"),
+            parent_receipt_hash=entry.get("parent_receipt_hash"),
         )
         if want_h != entry["entry_hash"]:
             return {"verdict": "CHAIN_BROKEN", "broken_seq": seq, "error": "entry_hash mismatch"}

@@ -1,0 +1,112 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "bitexact.fullname" . }}
+  labels:
+    {{- include "bitexact.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bitexact
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "bitexact.labels" . | nindent 8 }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "{{ .Values.service.port }}"
+    spec:
+      containers:
+        - name: bitexact
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--const"
+            - "/data/constants/{{ .Values.model.constantsFilename }}"
+            - "--tokenizer"
+            - "/data/tokenizer"
+            - "--model-id"
+            - "{{ .Values.model.id }}"
+            - "--signing-key"
+            - "/data/keys/signing.json"
+            - "--ledger"
+            - "/data/ledger/receipts.db"
+            - "--usage-log"
+            - "/data/ledger/usage.jsonl"
+            - "--device"
+            - "{{ .Values.model.device }}"
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "{{ .Values.service.port }}"
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          env:
+            - name: BITEXACT_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.apiKeysSecretName }}
+                  key: BITEXACT_API_KEYS
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: constants
+              mountPath: /data/constants
+              subPath: constants
+              readOnly: true
+            - name: tokenizer
+              mountPath: /data/tokenizer
+              subPath: tokenizer
+              readOnly: true
+            - name: signing-key
+              mountPath: /data/keys
+              readOnly: true
+            - name: ledger
+              mountPath: /data/ledger
+      volumes:
+        - name: constants
+          {{- if .Values.persistence.constants.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "bitexact.fullname" . }}-constants
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tokenizer
+          {{- if .Values.persistence.constants.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "bitexact.fullname" . }}-constants
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: ledger
+          {{- if .Values.persistence.ledger.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "bitexact.fullname" . }}-ledger
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: signing-key
+          secret:
+            secretName: {{ .Values.secrets.signingKeySecretName }}
+            defaultMode: 0400

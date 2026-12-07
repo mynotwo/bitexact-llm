@@ -1,0 +1,50 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/mynotwo/bitexact-serve
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8000
+
+model:
+  id: "Qwen3-8B"
+  device: "cuda:0"
+  constantsFilename: "model.safetensors"
+
+resources:
+  limits:
+    nvidia.com/gpu: 1
+    memory: 48Gi
+  requests:
+    cpu: "4"
+    memory: 32Gi
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+
+persistence:
+  constants:
+    enabled: true
+    size: 32Gi
+    accessMode: ReadOnlyMany
+    storageClassName: ""
+  ledger:
+    enabled: true
+    size: 10Gi
+    accessMode: ReadWriteOnce
+    storageClassName: ""
+
+secrets:
+  # Existing secret containing `signing.json` (Ed25519 keypair from `bitexact keygen`)
+  signingKeySecretName: "bitexact-signing-key"
+  # Existing secret containing `BITEXACT_API_KEYS`
+  apiKeysSecretName: "bitexact-api-keys"
+
+serviceMonitor:
+  enabled: false
+  interval: 15s

@@ -29,6 +29,7 @@ from bitexact.constants_io import (  # noqa: E402
     save_constants,
 )
 from bitexact.generate import generate, iter_generate, load, logits_sha  # noqa: E402
+from bitexact.grammar import JsonConstraint, ToolCallConstraint  # noqa: E402
 from bitexact.ledger import (  # noqa: E402
     BUNDLE_SCHEMA as AUDIT_BUNDLE_SCHEMA,
 )
@@ -60,7 +61,9 @@ __all__ = [
     "CONSTANTS_SCHEMA",
     "RECEIPT_SCHEMA",
     "TRACE_SCHEMA",
+    "JsonConstraint",
     "ReceiptLedger",
+    "ToolCallConstraint",
     "Verdict",
     "arbitrate_dispute",
     "bisect_traces",

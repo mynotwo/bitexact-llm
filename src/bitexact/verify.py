@@ -50,6 +50,8 @@ def generate_with_receipt(
     engine_version=None,
     git_rev=None,
     eos_id=None,
+    constraint=None,
+    decode_token=None,
 ):
     """Run deterministic generation and emit a signed (or unsigned) bitexact.receipt.v1 document."""
     token_ids, hashes = generate(
@@ -63,6 +65,8 @@ def generate_with_receipt(
         top_p_num=top_p_num,
         top_p_den=top_p_den,
         eos_id=eos_id,
+        constraint=constraint,
+        decode_token=decode_token,
     )
     body = build_receipt_body(
         model_id=model_id,
@@ -85,6 +89,7 @@ def generate_with_receipt(
         git_rev=git_rev,
         include_row_hashes=include_row_hashes,
         redact_prompt=redact_prompt,
+        constraint_sha256=constraint.constraint_sha256 if constraint is not None else None,
     )
     receipt = sign_receipt(body, priv_hex) if priv_hex else body
     return token_ids, receipt
@@ -105,6 +110,8 @@ def verify_receipt(
     expected_pubkey_hex=None,
     prompt_token_ids=None,
     allow_legacy_pickle=True,
+    constraint=None,
+    decode_token=None,
 ):
     """Verify a bitexact.receipt.v1 document via single-pass teacher-forced prefill."""
     import torch
@@ -114,6 +121,13 @@ def verify_receipt(
         validate_receipt(receipt)
     except ValueError as exc:
         return _fail(Verdict.INVALID_SCHEMA, str(exc))
+
+    req_csha = receipt["request"].get("constraint_sha256")
+    if req_csha is not None:
+        if constraint is None or constraint.constraint_sha256 != req_csha:
+            return _fail(Verdict.INVALID_SCHEMA, "constraint_sha256 mismatch or missing constraint")
+        if decode_token is None:
+            return _fail(Verdict.INVALID_SCHEMA, "decode_token callback required to verify constrained receipt")
 
     has_sig = "attestation" in receipt
     sig_ok = False
@@ -197,16 +211,42 @@ def verify_receipt(
 
         s = req["sampling"]
         keys = [(s["seed"], t) for t in range(len(toks))]
-        sampled = choose(
-            model,
-            logits,
-            keys,
-            s["temperature_num"],
-            s["temperature_den"],
-            top_k=s["top_k"],
-            top_p_num=s["top_p_num"],
-            top_p_den=s["top_p_den"],
-        ).tolist()
+        if constraint is None:
+            sampled = choose(
+                model,
+                logits,
+                keys,
+                s["temperature_num"],
+                s["temperature_den"],
+                top_k=s["top_k"],
+                top_p_num=s["top_p_num"],
+                top_p_den=s["top_p_den"],
+            ).tolist()
+        else:
+            from bitexact.grammar import build_constraint_mask
+
+            vocab_size = int(model.emb.shape[0])
+            constraint.reset()
+            sampled = []
+            for t in range(len(toks)):
+                allowed_ids = constraint.allowed_token_ids(decode_token, vocab_size)
+                mask = build_constraint_mask(allowed_ids, vocab_size, dev)
+                y_t = int(
+                    choose(
+                        model,
+                        logits[t : t + 1],
+                        [keys[t]],
+                        s["temperature_num"],
+                        s["temperature_den"],
+                        top_k=s["top_k"],
+                        top_p_num=s["top_p_num"],
+                        top_p_den=s["top_p_den"],
+                        allowed_mask=mask,
+                    )[0]
+                )
+                sampled.append(y_t)
+                if y_t != getattr(constraint, "eos_token_id", None):
+                    constraint.advance(decode_token(y_t))
     if sampled != toks:
         first_diff = next(i for i, (a, b) in enumerate(zip(toks, sampled)) if a != b)
         return _fail(

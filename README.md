@@ -171,11 +171,12 @@ You can also inspect real H100-signed `.bxreceipt` files client-side via WebCryp
 | [`src/bitexact/exact/`](src/bitexact/exact/) | Core engine: BF16 3-limb + sparse residual weights, fixed-point ops, Triton/cuBLAS/CPU backends |
 | [`src/bitexact/sampling.py`](src/bitexact/sampling.py) | Deterministic tie-free integer `top_k`, `top_p`, and PCG64 Gumbel-max sampling |
 | [`src/bitexact/verify.py`](src/bitexact/verify.py) | Single-pass teacher-forced prefill verification (`VERIFIED`, `LOGITS_MISMATCH`, `TOKEN_MISMATCH`, `INVALID_SIGNATURE`) |
-| [`src/bitexact/serve.py`](src/bitexact/serve.py) | OpenAI-compatible HTTP server with Bearer auth, WORM `/v1/receipts` + `/v1/audit/export`, and JSONL metering |
-| [`src/bitexact/ledger.py`](src/bitexact/ledger.py) | Zero-torch append-only SHA-256 hash-chained SQLite WORM ledger & signed regulatory audit bundles |
+| [`src/bitexact/serve.py`](src/bitexact/serve.py) | OpenAI-compatible HTTP server (`response_format`, `tools`, WORM `/v1/receipts`, `/v1/sessions/{id}/trace`, `/metrics`) |
+| [`src/bitexact/grammar.py`](src/bitexact/grammar.py) | Incremental zero-torch JSON / JSON-Schema / OpenAI `tools` constraint engine (`constraint_sha256`) |
+| [`src/bitexact/ledger.py`](src/bitexact/ledger.py) | Zero-torch append-only SHA-256 hash-chained SQLite WORM ledger, agent session traces & regulatory bundles |
 | [`src/bitexact/bisect.py`](src/bitexact/bisect.py) | Per-layer `bitexact.trace.v1` residual commitments, binary-search localization & single-layer arbitration |
 | [`src/bitexact/cli.py`](src/bitexact/cli.py) | Unified `bitexact` CLI (`build`, `keygen`, `serve`, `verify`, `audit`, `bisect`, `convert`, `self-check`, `record`, `compare`) |
-| [`deploy/`](deploy/) | Production CUDA `Dockerfile` and Modal serverless H100 app |
+| [`deploy/`](deploy/) | Production CUDA `Dockerfile`, Kubernetes Helm chart (`deploy/helm/bitexact/`), and Modal serverless H100 app |
 | [`docs/demo/`](docs/demo/) | Standalone WebCrypto browser `.bxreceipt` verifier preloaded with H100 receipts |
 | [`benchmarks/verify_suite.py`](benchmarks/verify_suite.py) | Reproducible multi-model H100 ↔ CPU + FP32/BF16 comparison suite |
 | [`benchmarks/bisect_bench.py`](benchmarks/bisect_bench.py) | Reproducible GPU ↔ CPU per-layer trace & single-layer arbitration speedup benchmark |

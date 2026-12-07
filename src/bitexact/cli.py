@@ -114,6 +114,7 @@ def _cmd_audit(args):
                 profile=args.profile,
                 model_id=args.model_id,
                 key_id=args.key_id,
+                session_id=args.session_id,
                 since=args.since,
                 until=args.until,
             )
@@ -272,6 +273,7 @@ def main(argv=None):
     )
     au_exp.add_argument("--model-id", default=None)
     au_exp.add_argument("--key-id", default=None)
+    au_exp.add_argument("--session-id", default=None)
     au_exp.add_argument("--since", default=None)
     au_exp.add_argument("--until", default=None)
 

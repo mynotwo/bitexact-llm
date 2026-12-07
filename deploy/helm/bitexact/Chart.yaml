@@ -1,0 +1,13 @@
+apiVersion: v2
+name: bitexact
+description: Verifiable bit-identical LLM inference gateway with Ed25519 receipts and WORM compliance ledger
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - llm
+  - deterministic
+  - verifiable-inference
+  - compliance
+  - eu-ai-act
+home: https://github.com/mynotwo/bitexact-llm
