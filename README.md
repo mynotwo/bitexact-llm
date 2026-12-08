@@ -222,6 +222,23 @@ Historical research logs and exploratory scripts from earlier optimization sweep
 - **vLLM plugin (`bitexact.vllm_plugin`):** Targets offline `LLM` / `LLMEngine` on vLLM `0.32.0` (`Llama-3.2-1B` / `Llama-3.1-8B`).
 - **Artifacts footprint:** Exact Safetensors constants use ~3 bytes per weight plus sparse residuals and lookup tables (~4.8 GB for 1B).
 
+## Citation
+
+If you use BitExact LLM in your research or verifiable serving pipelines, please cite:
+
+```bibtex
+@techreport{mao2026bitexact,
+  title       = {{BitExact LLM}: Cross-Hardware Bit-Identical {BF16} Inference with Cryptographic Execution Receipts},
+  author      = {Mao, Yu},
+  institution = {ByteDance},
+  year        = {2026},
+  month       = dec,
+  url         = {https://github.com/mynotwo/bitexact-llm/blob/main/paper/main.pdf}
+}
+```
+
+---
+
 ## Support & License
 
 Questions, model support requests, or compliance audit integrations? [Open an issue](https://github.com/mynotwo/bitexact-llm/issues) or email [mephistiya@gmail.com](mailto:mephistiya@gmail.com).

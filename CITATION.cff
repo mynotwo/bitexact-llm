@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+message: "If you use BitExact LLM in your research, please cite our technical report and software repository."
+title: "BitExact LLM: Cross-Hardware Bit-Identical BF16 Inference with Cryptographic Execution Receipts"
+type: software
+authors:
+  - family-names: Mao
+    given-names: Yu
+    affiliation: ByteDance
+    website: "https://mynotwo.github.io/"
+repository-code: "https://github.com/mynotwo/bitexact-llm"
+url: "https://github.com/mynotwo/bitexact-llm"
+license: Apache-2.0
+version: "0.1.0"
+date-released: "2026-12-07"
+keywords:
+  - deterministic-inference
+  - reproducibility
+  - cryptographic-receipts
+  - large-language-models
+  - integer-arithmetic
+preferred-citation:
+  type: report
+  title: "BitExact LLM: Cross-Hardware Bit-Identical BF16 Inference with Cryptographic Execution Receipts"
+  authors:
+    - family-names: Mao
+      given-names: Yu
+  year: 2026
+  month: 12
+  url: "https://github.com/mynotwo/bitexact-llm"
