@@ -1,4 +1,4 @@
-\begin{thebibliography}{1}
+\begin{thebibliography}{10}
 
 \bibitem{dubey2024llama3}
 Abhimanyu Dubey, Abhinav Jauhri, Abhinav Pandey, Abhishek Kadian, Ahmad
@@ -25,12 +25,18 @@ Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody~Hao Yu,
 \newblock Efficient memory management for large language model serving with
   {PagedAttention}.
 \newblock In {\em Proceedings of the 29th Symposium on Operating Systems
-  Principles (SOSP)}, pages 611--626, 2023.
+  Principles (SOSP)}, pages 611--626. ACM, 2023.
 
 \bibitem{rfc6962}
 Ben Laurie, Adam Langley, and Emilia Kasper.
 \newblock Certificate transparency.
 \newblock RFC 6962, IETF, 2013.
+
+\bibitem{maddison2014astar}
+Chris~J. Maddison, Daniel Tarlow, and Tom Minka.
+\newblock A* sampling.
+\newblock In {\em Advances in Neural Information Processing Systems (NeurIPS)},
+  2014.
 
 \bibitem{mao2022trace}
 Yu~Mao, Yufei Cui, Tei-Wei Kuo, and Chun~Jason Xue.
@@ -38,6 +44,22 @@ Yu~Mao, Yufei Cui, Tei-Wei Kuo, and Chun~Jason Xue.
   compressor.
 \newblock In {\em Proceedings of the ACM Web Conference 2022 (WWW)}, pages
   1829--1838. ACM, 2022.
+
+\bibitem{oneill2014pcg}
+Melissa~E. O'Neill.
+\newblock {PCG}: A family of simple fast space-efficient statistically good
+  algorithms for random number generation.
+\newblock Technical Report HMC-CS-2014-0905, Harvey Mudd College, 2014.
+
+\bibitem{shazeer2020glu}
+Noam Shazeer.
+\newblock {GLU} variants improve transformer.
+\newblock {\em arXiv preprint arXiv:2002.05202}, 2020.
+
+\bibitem{su2021roformer}
+Jianlin Su, Yu~Lu, Shengfeng Pan, Ahmed Murtadha, Bo~Wen, and Yunfeng Liu.
+\newblock {RoFormer}: Enhanced transformer with rotary position embedding.
+\newblock {\em arXiv preprint arXiv:2104.09864}, 2021.
 
 \bibitem{yang2025qwen3}
 An~Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo~Zheng, Bowen
@@ -50,5 +72,10 @@ An~Yang, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo~Zheng, Bowen Yu,
   Chengyuan Li, Dayiheng Liu, Fei Huang, Haoran Wei, et~al.
 \newblock Qwen2.5 technical report.
 \newblock {\em arXiv preprint arXiv:2412.15115}, 2024.
+
+\bibitem{zhang2019rmsnorm}
+Biao Zhang and Rico Sennrich.
+\newblock Root mean square layer normalization.
+\newblock {\em arXiv preprint arXiv:1910.07467}, 2019.
 
 \end{thebibliography}

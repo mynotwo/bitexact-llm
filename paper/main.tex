@@ -7,10 +7,8 @@
 \usepackage{microtype}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
-\usepackage{tabularx}
 \usepackage{xcolor}
 \usepackage{graphicx}
-\usepackage{listings}
 \usepackage{hyperref}
 
 \hypersetup{
@@ -20,29 +18,23 @@
   urlcolor=blue!60!black
 }
 
-\lstset{
-  basicstyle=\ttfamily\small,
-  breaklines=true,
-  frame=single,
-  rulecolor=\color{black!20},
-  backgroundcolor=\color{black!3}
-}
+\emergencystretch=3em
+\hyphenpenalty=50
 
 \title{\textbf{BitExact LLM: Cross-Hardware Bit-Identical BF16 Inference with Cryptographic Execution Receipts}}
 \author{
   Yu Mao \\
   ByteDance \\
-  \texttt{https://mynotwo.github.io/} \\
+  \url{https://mynotwo.github.io/} \\
   Code: \url{https://github.com/mynotwo/bitexact-llm}
 }
 \date{December 2026}
 
 \begin{document}
-\sloppy
 \maketitle
 
 \begin{abstract}
-Standard large language model (LLM) inference drifts when batch size, KV-cache layout, kernel selection, or GPU hardware changes because IEEE-754 floating-point addition is non-associative. Even batch-invariant floating-point kernels pin reduction schedules within a single GPU family and software stack rather than guaranteeing identical outputs across different GPUs and CPUs. We present \textbf{BitExact LLM}, an execution engine and verification framework that turns cross-hardware reproducibility into an explicit, auditable contract. BitExact decomposes unmodified BFloat16 (BF16) weights bit-for-bit into three signed 8-bit integer limbs plus a sparse residual, executes linear projections and transformer nonlinearities using overflow-checked fixed-point and integer arithmetic, and samples tokens with a deterministic integer Gumbel-max rule. Every generation emits a compact (\textasciitilde 2.5--3.7~KB) float-free \texttt{bitexact.receipt.v1} attestation signed with Ed25519 over an RFC~6962 SHA-256 Merkle tree of per-token \texttt{int64} logit digests, paired with $O(\log L)$ per-layer bisection for dispute arbitration and an append-only SHA-256 hash-chained SQLite WORM ledger. Across seven unmodified public checkpoints (\texttt{Llama-3.2-1B}, \texttt{Llama-3.1-8B}, \texttt{Qwen2.5-1.5B/7B-Instruct}, and \texttt{Qwen3-1.7B/4B-Instruct-2507/8B}), BitExact reconstructs BF16 weights bit-for-bit, achieves 0-bit logit and token divergence across H100 Triton, H100 cuBLAS, and x86\_64 CPU in single-pass prefill verification, and stays $137\times$ to $5{,}015\times$ closer to the FP32 reference than standard BF16 inference (100.0\% top-1 agreement across all checked positions). We also report measured throughput trade-offs honestly, including standalone eager decode rates (2.57--7.14~tok/s on H100) and formal arithmetic lower bounds explaining why exact 22-bit integer execution cannot reach batch-invariant BF16 parity via limb reduction alone.
+Standard large language model (LLM) inference drifts when batch size, KV-cache layout, kernel selection, or GPU hardware changes because IEEE-754 floating-point addition is non-associative. Even batch-invariant floating-point kernels pin reduction schedules within a single GPU family and software stack rather than guaranteeing identical outputs across different GPUs and CPUs. We present \textbf{BitExact LLM}, an execution engine and verification framework that turns cross-hardware reproducibility into an explicit, auditable contract. BitExact decomposes unmodified BFloat16 (BF16) weights bit-for-bit into three signed 8-bit integer limbs plus a sparse residual, executes linear projections and transformer nonlinearities using overflow-checked fixed-point and integer arithmetic, and samples tokens with a deterministic integer Gumbel-max rule. Every generation emits a compact ($\sim$2.5--3.7~KB) float-free \texttt{bitexact.receipt.v1} attestation (with optional Ed25519 signature over an RFC~6962 SHA-256 Merkle root of per-token \texttt{int64} logit digests), paired with \texttt{bitexact.trace.v1} layer commitments ($O(\log L)$ interactive bisection bounds and $O(1)$ single-layer dispute replay when supplied a committed \texttt{int64} witness tensor) and an append-only SHA-256 hash-chained SQLite WORM ledger. Across seven unmodified public checkpoints (\texttt{Llama-3.2-1B}, \texttt{Llama-3.1-8B}, \texttt{Qwen2.5-1.5B/7B-Instruct}, and \texttt{Qwen3-1.7B/4B-Instruct-2507/8B}), BitExact reconstructs BF16 weights bit-for-bit, achieves 0-bit logit and token divergence across H100 Triton, H100 cuBLAS, and x86\_64 CPU in single-pass prefill verification, and stays $137\times$ to $5{,}015\times$ closer in mean logit error to the FP32 reference than standard BF16 inference (100.0\% top-1 agreement across all checked positions). We also report measured throughput trade-offs honestly, including standalone eager decode rates (2.57--7.14~tok/s on H100), historical vLLM plugin measurements, and formal arithmetic lower bounds explaining why exact 22-bit integer execution cannot reach batch-invariant BF16 parity via limb reduction alone.
 \end{abstract}
 
 \section{Introduction}
@@ -51,53 +43,60 @@ Pinning a random seed and setting sampling temperature to zero does not make LLM
 
 Recent batch-invariant floating-point implementations fix reduction schedules inside Triton kernels to eliminate batch-dependent drift on a single GPU architecture and compiler stack \cite{he2025nondeterminism}. However, batch invariance on one GPU type does not establish agreement across different accelerators (such as H100, H800, and L20), between GPU and CPU verifiers, or between different linear-algebra backends (Triton versus cuBLAS). Meanwhile, downstream applications---including regulated compliance auditing, multi-vendor compute verification, reinforcement-learning rollout comparison, and neural lossless compression \cite{mao2022trace}---increasingly require an independent auditor to verify that a remote endpoint executed a declared model on an exact prompt without re-running expensive autoregressive decoding.
 
-We build \textbf{BitExact LLM} to make cross-hardware bitwise reproducibility an inspectable system contract rather than a best-effort heuristic. BitExact separates three responsibilities:
+We build \textbf{BitExact LLM} to make cross-hardware bitwise reproducibility an inspectable system contract rather than a best-effort heuristic (Figure~\ref{fig:arch}). BitExact separates three responsibilities:
 \begin{enumerate}
-  \item \textbf{Bit-exact weight decomposition and integer arithmetic.} Unmodified BF16 linear weights are decomposed losslessly into integer limbs and sparse residuals, and all forward stages (RMSNorm, RoPE, attention, SiLU, and sampling) follow deterministic integer rules whose intermediate bounds are explicitly specified and runtime-checked.
-  \item \textbf{Compact cryptographic execution receipts and bisection.} Inference emits a float-free \texttt{bitexact.receipt.v1} JSON receipt (\textasciitilde 2.5--3.7~KB) combining Ed25519 signatures \cite{rfc8032} with an RFC~6962 Merkle root \cite{rfc6962} over per-token \texttt{int64} logit digests. Any auditor with the constants file can verify the full generation in a single teacher-forced prefill pass on another GPU or CPU, or isolate a disagreeing layer in $O(\log L)$ steps via \texttt{bitexact.trace.v1} bisection.
-  \item \textbf{Honest scope and arithmetic ceilings.} We separate verified exact-mode BF16 results from our faster quantized \texttt{int8} vLLM plugin path, document unflagged bounds and guard revisions explicitly, and prove an Amdahl-style arithmetic ceiling under proportional GEMM scaling.
+  \item \textbf{Bit-exact weight decomposition and integer arithmetic.} Unmodified BF16 linear weights are decomposed losslessly into integer limbs and sparse residuals, and all forward stages (RMSNorm \cite{zhang2019rmsnorm}, RoPE \cite{su2021roformer}, attention, SwiGLU/SiLU \cite{shazeer2020glu}, and sampling) follow deterministic integer rules whose intermediate bounds are explicitly specified and runtime-checked.
+  \item \textbf{Compact cryptographic execution receipts and dispute arbitration.} Inference emits a float-free \texttt{bitexact.receipt.v1} JSON receipt ($\sim$2.5--3.7~KB) combining optional Ed25519 signatures \cite{rfc8032} with an RFC~6962 SHA-256 Merkle root \cite{rfc6962} over per-token \texttt{int64} logit digests. Any auditor with the constants file can verify the full generation in a single teacher-forced prefill pass on another GPU or CPU, or adjudicate a disagreement via \texttt{bitexact.trace.v1} stage commitments ($O(\log L)$ interactive bisection depth, with $O(1)$ single-layer replay when given the committed \texttt{int64} input witness).
+  \item \textbf{Honest scope and arithmetic ceilings.} We separate verified current-\texttt{main} exact-mode BF16 results from our historical offline vLLM plugin paths (\texttt{int8} and pre-guard plugin \texttt{exact}), document unflagged bounds and guard revisions explicitly, and prove an Amdahl-style arithmetic ceiling under proportional GEMM scaling.
 \end{enumerate}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig1_architecture.png}
+\caption{Overview of BitExact LLM. Deterministic inference emits a compact float-free receipt hashed into an RFC~6962 Merkle root with optional Ed25519 attestation and WORM logging, enabling single-pass cross-hardware verification across H100 Triton, H100 cuBLAS, and x86\_64 CPU as well as per-layer dispute localization.}
+\label{fig:arch}
+\end{figure}
 
 \section{Exact Integer Execution Contract}
 
 \subsection{Bit-Exact BF16 Weight Decomposition}
 
-Standard integer quantization discards low-order mantissa information. In BitExact \texttt{exact} mode, every BF16 weight row $w \in \text{bf16}^K$ is converted once offline into a safe Safetensors artifact (\texttt{bitexact.constants.v1}, zero pickle) via:
+Standard integer quantization discards low-order mantissa information. In BitExact \texttt{exact} mode, every BF16 weight row $w \in \text{bf16}^K$ is converted once offline into a Safetensors artifact (\texttt{bitexact.constants.v1}, zero pickle; legacy \texttt{.pt} pickle loading remains an opt-out fallback via \texttt{allow\_legacy\_pickle=False} for untrusted inputs) via:
 \begin{equation}
   w_k = W_k \cdot 2^{g} + R_k \cdot 2^{g - d},
 \end{equation}
-where $W_k \in \mathbb{Z}$ satisfies $|W_k| \le L_3 = 8{,}355{,}711$ (exact three signed radix-256 digits in $[-128, 127]$), $g$ is a per-row grid exponent, and $(R_k, d)$ with $0 \le d \le 30$ and $|R_k| < 2^{30}$ captures rare outlier residuals exactly in \texttt{float64} rational arithmetic. Across all seven evaluated checkpoints (Section~\ref{sec:eval}), BF16 weight reconstruction satisfies \texttt{all\_same\_bits=True} and \texttt{all\_same\_val=True}. The sole non-BF16 input table is the token embedding matrix, whose entries are rounded half-up to $2^{-24}$ (error at most $2^{-25}$). RoPE, $2^{-f}$, and $\ln$ lookup tables are generated once in \texttt{float64} and hashed inside \texttt{constants\_sha256}, so cross-device identity depends on sharing a verified constants file rather than invoking platform transcendental math libraries at runtime.
+where $W_k \in \mathbb{Z}$ satisfies $|W_k| \le L_3 = 8{,}355{,}711$ (three signed radix-256 digits $b_{k,0}, b_{k,1} \in [-128, 127]$ and $|b_{k,2}| \le 127$), $g$ and $d$ are per-row integer exponents with $0 \le d \le 30$, and $|R_k| < 2^{30}$ captures rare outlier residuals exactly in \texttt{float64} rational arithmetic. Across all seven evaluated checkpoints (Section~\ref{sec:eval}), BF16 weight reconstruction satisfies \texttt{all\_same\_bits=True} and \texttt{all\_same\_val=True}. The sole non-BF16 input table is the token embedding matrix, whose entries are rounded half-up to $2^{-24}$ (error at most $2^{-25}$). RoPE, $2^{-f}$, and $\ln$ lookup tables are generated once in \texttt{float64} and hashed inside \texttt{constants\_sha256}, so cross-device identity depends on sharing a verified constants file rather than invoking platform transcendental math libraries at runtime.
 
 \subsection{Order-Independent Reductions Across Backends}
 
-Activations entering each linear layer are quantized per row with a power-of-two scale to integers $q \in \mathbb{Z}^K$ with $|q_k| \le 2^{22}$ (requiring at most three signed radix-256 limbs). Writing $q_k = \sum_{i=0}^{2} a_{k,i} 256^i$ and $W_k = \sum_{j=0}^{2} b_{k,j} 256^j$, the integer dot product is:
+Activations entering each linear layer are quantized per row with a power-of-two scale to integers $q \in \mathbb{Z}^K$ with $|q_k| \le 2^{22}$ (three signed radix-256 limbs $a_{k,0}, a_{k,1} \in [-128, 127]$ and $|a_{k,2}| \le 64$). Writing $q_k = \sum_{i=0}^{2} a_{k,i} 256^i$ and $W_k = \sum_{j=0}^{2} b_{k,j} 256^j$, the integer dot product is:
 \begin{equation}
   T = \sum_{k=1}^{K} q_k W_k = \sum_{s=0}^{4} c_s 2^{8s}, \qquad
   c_s = \sum_{k=1}^{K} \sum_{i+j=s} a_{k,i} b_{k,j}.
 \end{equation}
-Because the top activation digit satisfies $|a_{k,2}| \le 64$, every partial accumulator satisfies $|c_s| \le 40{,}832 K$. Whenever $K \le 52{,}593$ (for the fused Triton kernel) or $K \le 131{,}071$ (for stacked-limb \texttt{torch.\_int\_mm} and cuBLAS paths), every partial sum fits strictly inside signed \texttt{int32} without wrap-around or saturation. On x86\_64 and Apple Silicon CPUs, the engine accumulates one digit of $q$ against $W$ in IEEE-754 \texttt{float64}; because $128 K L_3 \le 2^{53}$ holds for $K \le 8.4 \times 10^6$, every intermediate integer sum is exactly representable in \texttt{float64} regardless of BLAS summation order or FMA contraction.
+Because $|a_{k,2}| \le 64$ and $|b_{k,2}| \le 127$, the tightest grouped partial sum ($s=2$) satisfies $|c_s| \le (128\cdot 127 + 128\cdot 128 + 64\cdot 128)K = 40{,}832 K$, fitting strictly inside signed \texttt{int32} for all $K \le 52{,}593$ in the fused Triton kernel. In stacked-limb \texttt{torch.\_int\_mm} and cuBLAS paths, each individual digit-pair GEMM $p_{i,j} = \sum_{k=1}^K a_{k,i} b_{k,j}$ satisfies $|p_{i,j}| \le 16{,}384 K$, fitting in signed \texttt{int32} up to $K \le 131{,}071$ before $\sum_{i+j=s} p_{i,j}$ is accumulated in \texttt{int64}. On x86\_64 and Apple Silicon CPUs, the engine accumulates one digit of $q$ against $W$ in IEEE-754 \texttt{float64}; because $128 K L_3 \le 2^{53}$ holds for $K \le 8.4 \times 10^6$, every intermediate integer sum is exactly representable in \texttt{float64} regardless of BLAS summation order or FMA contraction.
 
-Following the limb GEMM, the sparse residual contribution $B = \sum_k q_k R_k$ is combined with $T$ in two-word \texttt{int64} arithmetic and rounded once half-up to the stage fixed-point grid. Every transformer stage---embedding gather, \texttt{int64} RMSNorm with exact integer square root and long division, per-row power-of-two quantization, RoPE, causal integer attention (masked keys zeroed prior to reduction, split keys combined with \texttt{int64} atomic maxima and additions), SiLU lookup/scaling, and residual addition---is \emph{request-causal}: token $t$ of request $r$ depends only on positions $\le t$ of request $r$ and the immutable constants.
+Following the limb GEMM, the sparse residual contribution $B = \sum_k q_k R_k$ (sharing per-row exponent $2^{g-d}$) is combined with $T$ in two-word \texttt{int64} arithmetic and rounded once half-up to the stage fixed-point grid. Every transformer stage---embedding gather, \texttt{int64} RMSNorm \cite{zhang2019rmsnorm} with exact integer square root and long division, per-row power-of-two quantization, RoPE \cite{su2021roformer}, causal integer attention (masked keys zeroed prior to reduction, split keys combined with \texttt{int64} atomic maxima and additions), SwiGLU/SiLU \cite{shazeer2020glu} lookup/scaling, and residual addition---is \emph{request-causal}: token $t$ of request $r$ depends only on positions $\le t$ of request $r$ and the immutable constants.
 
 \subsection{Deterministic Sampling and Grammar Constraints}
 
-BitExact replaces floating-point sampling with integer \texttt{top\_k}, integer \texttt{top\_p} (rational threshold \texttt{top\_p\_num/top\_p\_den}), rational temperature $t_n / t_d$ (nearest rational with denominator $\le 100$), and tie-free PCG64 Gumbel-max selection keyed by \texttt{(seed, token\_index)}. For structured agent and tool-calling workloads, a zero-torch incremental constraint engine enforces JSON, JSON Schema, and OpenAI \texttt{tools} grammars at decode time and commits \texttt{constraint\_sha256} inside the execution receipt.
+BitExact replaces floating-point sampling with integer \texttt{top\_k}, integer \texttt{top\_p} (rational threshold \texttt{top\_p\_num/top\_p\_den}), rational temperature $t_n / t_d$ (nearest rational with denominator $\le 100$), and tie-free PCG64 \cite{oneill2014pcg} Gumbel-max \cite{maddison2014astar} selection keyed by \texttt{(seed, token\_index)}. For structured agent and tool-calling workloads, a zero-torch incremental constraint engine enforces top-level JSON object syntax, a non-backtracking root-property JSON Schema subset (full-document validation for range/required bounds), and OpenAI tool-call \texttt{\{name, arguments\}} envelopes---constraining \texttt{name} to declared functions and committing \texttt{constraint\_sha256} inside the execution receipt while leaving per-tool \texttt{parameters} schemas to prompt instruction and post-validation.
 
 \section{Cryptographic Attestation, Ledger, and Bisection}
 
-\subsection{Zero-Torch Receipts (\texttt{bitexact.receipt.v1})}
+\subsection{Zero-Torch Receipt Checks (\texttt{bitexact.receipt.v1})}
 
-To allow lightweight auditors and client backends to verify inference without PyTorch or GPU hardware, the top-level \texttt{bitexact} package avoids importing \texttt{torch} by default. Each generation emits a canonical UTF-8 JSON receipt (sorted keys, compact separators, floating-point values strictly forbidden) containing:
+To allow lightweight auditors and client backends to inspect and cryptographically check receipts without importing PyTorch or requiring GPU hardware, the top-level \texttt{bitexact} package avoids importing \texttt{torch} by default (while mathematical execution replay in \texttt{verify\_receipt} imports \texttt{torch}). Each generation emits a canonical UTF-8 JSON receipt (sorted keys, compact separators, floating-point values strictly forbidden) containing:
 \begin{itemize}
   \item model and provenance identifiers (\texttt{model\_id}, \texttt{arch}, \texttt{mode}, \texttt{weights\_sha256}, \texttt{constants\_sha256}, \texttt{constants\_schema});
-  \item packed \texttt{uint32} prompt digest (\texttt{prompt\_sha256}, supporting prompt redaction via \texttt{redact\_prompt=True}), optional \texttt{constraint\_sha256}, exact rational sampling parameters, generated token IDs, and the RFC~6962 SHA-256 Merkle root \cite{rfc6962} over per-token \texttt{int64} logit row hashes;
-  \item an Ed25519 signature \cite{rfc8032} over the domain-separated payload \texttt{bitexact.receipt.v1\textbackslash x00} plus canonical receipt bytes.
+  \item packed \texttt{uint32} prompt digest (\texttt{prompt\_sha256}, supporting prompt redaction via \texttt{redact\_prompt=True}), optional \texttt{constraint\_sha256}, exact rational sampling parameters, generated token IDs, and an RFC~6962 \cite{rfc6962} domain-separated SHA-256 Merkle root commitment over per-token \texttt{int64} logit row hashes (\texttt{logits\_row\_hashes} omitted by default);
+  \item an optional Ed25519 signature \cite{rfc8032} over the domain-separated payload \texttt{bitexact.\allowbreak receipt.\allowbreak v1\textbackslash x00} plus canonical receipt bytes (enforced during verification when \texttt{require\_signature=True} or \texttt{expected\_pubkey\_hex} is supplied; unsigned local receipts pass schema validation with \texttt{signature\_verified=False}).
 \end{itemize}
-Verifying cryptographic authenticity requires only \texttt{cryptography}. Verifying mathematical execution replays all prompt and generated tokens in \emph{one single teacher-forced prefill pass} via \texttt{/v1/verify} or \texttt{bitexact verify}, returning \texttt{VERIFIED} or a typed failure verdict (\texttt{INVALID\_SIGNATURE}, \texttt{CONSTANTS\_MISMATCH}, \texttt{LOGITS\_MISMATCH}, \texttt{TOKEN\_MISMATCH}, or \texttt{OVERFLOW\_DETECTED}).
+Zero-torch verification (\texttt{cryptography} only) validates receipt schema, Merkle root consistency, Ed25519 signatures, and ledger chains. Full execution verification replays all prompt and generated tokens in \emph{one single teacher-forced prefill pass} via \texttt{/v1/verify} or \texttt{bitexact verify}, returning \texttt{VERIFIED} or a typed failure verdict (\texttt{INVALID\_SCHEMA}, \texttt{INVALID\_SIGNATURE}, \texttt{PROMPT\_MISSING}, \texttt{CONSTANTS\_MISMATCH}, \texttt{LOGITS\_MISMATCH}, \texttt{TOKEN\_MISMATCH}, or \texttt{OVERFLOW\_DETECTED}).
 
-\subsection{WORM Compliance Ledger and $O(\log L)$ Dispute Bisection}
+\subsection{WORM Compliance Ledger and Layer Bisection}
 
-For regulated deployments, \texttt{bitexact serve --ledger} appends each signed receipt into a SQLite write-once-read-many (WORM) ledger chained by SHA-256 over canonical entry payloads (\texttt{prev\_entry\_hash} starting from $64$ zeros), optionally linking multi-step agent turns via \texttt{session\_id} and \texttt{parent\_receipt\_hash}, and exports standalone compliance bundles for regulatory profiles (\texttt{eu-ai-act-art12}, \texttt{sr-26-2}, \texttt{hipaa}, \texttt{general}). When a prover and challenger disagree on a receipt, \texttt{bitexact bisect} compares \texttt{bitexact.trace.v1} per-layer \texttt{int64} residual state hashes in $O(\log L)$ binary-search steps to isolate the exact diverging layer, then replays only that single disputed layer against a minimal single-layer KV cache to adjudicate the fault without full-model execution.
+For regulated deployments, \texttt{bitexact serve --ledger} appends each receipt into a SQLite write-once-read-many (WORM) ledger chained by SHA-256 over canonical entry payloads (\texttt{prev\_entry\_hash} starting from $64$ zeros; \texttt{verify\_chain} accepts \texttt{require\_signatures=True} for signed-only chains), optionally linking multi-step agent turns via \texttt{session\_id} and \texttt{parent\_receipt\_hash}, and exports standalone compliance bundles for regulatory profiles (\texttt{eu-ai-act-art12}, \texttt{sr-26-2}, \texttt{hipaa}, \texttt{general}). Because receipts store only the final output Merkle root, on a receipt disagreement prover and challenger generate per-stage \texttt{bitexact.trace.v1} \texttt{int64} residual state hashes across the $L+2$ stages; \texttt{bitexact bisect} performs a prefix check to pinpoint the earliest diverging stage (a causal binary-search protocol over hashes requires $\lceil \log_2(L+2)\rceil$ rounds). Given the committed \texttt{int64} witness tensor \texttt{x\_in} at that stage boundary, \texttt{arbitrate\_dispute} adjudicates fault via $O(1)$ single-layer replay against a minimal single-layer KV cache (falling back to full prefill reconstruction when \texttt{x\_in} is omitted).
 
 \section{Experimental Evaluation}
 \label{sec:eval}
@@ -106,35 +105,41 @@ We distinguish two verified evidence sets in the repository: (1) current \texttt
 
 \subsection{Seven-Model Cross-Hardware Verification and Fidelity}
 
-Table~\ref{tab:multimodel} summarizes end-to-end verification across seven unmodified Hugging Face checkpoints spanning Llama~3 \cite{dubey2024llama3}, Qwen2.5 \cite{yang2024qwen25}, and Qwen3 \cite{yang2025qwen3}. The producer runs on NVIDIA H100 80GB HBM3 with custom 3-limb split-K Triton kernels (\texttt{gemm="triton"}), issuing 2,486--3,675~B receipts under \texttt{temperature=0.7}, \texttt{top\_k=40}, \texttt{top\_p=0.9}. Both cross-backend H100 cuBLAS (\texttt{torch.\_int\_mm}) and cross-architecture x86\_64 CPU (\texttt{cpu\_lazy=True}, \texttt{float64} limb GEMM) verifiers return \texttt{VERIFIED} in a single prefill pass on every tested prompt, while tampering with either the signature or any generated token yields \texttt{INVALID\_SIGNATURE} and \texttt{TOKEN\_MISMATCH}.
+Table~\ref{tab:multimodel} summarizes end-to-end verification across seven unmodified Hugging Face checkpoints spanning Llama~3 \cite{dubey2024llama3}, Qwen2.5 \cite{yang2024qwen25}, and Qwen3 \cite{yang2025qwen3}. The producer runs on NVIDIA H100 80GB HBM3 with custom 3-limb split-K Triton kernels (\texttt{gemm="triton"}), issuing 2,486--3,675~B receipts under \texttt{temperature=0.7}, \texttt{top\_k=40}, \texttt{top\_p=0.9} (32 generated tokens on 1B--1.7B models yielding 3,666--3,675~B receipts vs.\ 16 tokens on 4B--8B models yielding 2,486--2,504~B receipts). Both cross-backend H100 cuBLAS (\texttt{torch.\_int\_mm}, 3/3 prompts at 32--64 tokens) and cross-architecture x86\_64 CPU (\texttt{cpu\_lazy=True}, \texttt{float64} limb GEMM) verifiers return \texttt{VERIFIED} in a single prefill pass on every tested prompt, while tampering with either the signature or any generated token yields \texttt{INVALID\_SIGNATURE} and \texttt{TOKEN\_MISMATCH}.
 
 \begin{table}[t]
 \centering
-\caption{End-to-end cross-hardware verification across seven unmodified BF16 checkpoints (\texttt{exact} mode). Every model achieves bit-exact BF16 reconstruction (\texttt{all\_same\_bits=True}) and passes tamper checks.}
+\caption{End-to-end cross-hardware verification across seven unmodified BF16 checkpoints (\texttt{exact} mode). Every run achieves bit-exact BF16 reconstruction (\texttt{all\_same\_bits=True}), 100\% \texttt{VERIFIED} across both cross-backend H100 cuBLAS (3/3 prompts, 32--64~tok) and x86\_64 CPU, and passes tamper checks.}
 \label{tab:multimodel}
-\small
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lcccccc@{}}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lcrrrrr@{}}
 \toprule
-Model & Arch & Layers/$D$/$FF$ & H100 Triton $\to$ cuBLAS & H100 $\to$ x86 CPU & Receipt & \texttt{/v1/verify} \\
+Model & Arch & Layers/$D$/$FF$ & H100 cuBLAS (ms) & x86 CPU (ms / tok) & Receipt & Chat+Verify$^\dagger$ \\
 \midrule
-Llama-3.2-1B & \texttt{llama} & 16/2048/8192 & \texttt{VERIFIED} (284.0--320.8~ms) & \texttt{VERIFIED} (6,829~ms / 32~tok) & 3,671~B & 173.2~ms \\
-Llama-3.1-8B & \texttt{llama} & 32/4096/14336 & \texttt{VERIFIED} (374.5--566.5~ms) & \texttt{VERIFIED} (24,934~ms / 16~tok) & 2,486~B & 309.8~ms \\
-Qwen2.5-1.5B-Inst & \texttt{qwen2} & 28/1536/8960 & \texttt{VERIFIED} (407.1--4,103.3~ms$^*$) & \texttt{VERIFIED} (6,844~ms / 32~tok) & 3,675~B & 2,447.4~ms \\
-Qwen2.5-7B-Inst & \texttt{qwen2} & 28/3584/18944 & \texttt{VERIFIED} (334.8--415.6~ms) & \texttt{VERIFIED} (30,574~ms / 16~tok) & 2,501~B & 276.2~ms \\
-Qwen3-1.7B & \texttt{qwen3} & 28/2048/6144 & \texttt{VERIFIED} (474.5--529.8~ms) & \texttt{VERIFIED} (7,690~ms / 32~tok) & 3,666~B & 377.1~ms \\
-Qwen3-4B-Inst-2507 & \texttt{qwen3} & 36/2560/9728 & \texttt{VERIFIED} (501.7--644.3~ms) & \texttt{VERIFIED} (17,708~ms / 16~tok) & 2,504~B & 600.2~ms \\
-Qwen3-8B & \texttt{qwen3} & 36/4096/12288 & \texttt{VERIFIED} (499.4--695.2~ms) & \texttt{VERIFIED} (24,480~ms / 16~tok) & 2,490~B & 412.3~ms \\
+Llama-3.2-1B & \texttt{llama} & 16/2048/8192 & 284.0--320.8 & 6,829 / 32 & 3,671~B & 173.2~ms \\
+Llama-3.1-8B & \texttt{llama} & 32/4096/14336 & 374.5--566.5 & 24,934 / 16 & 2,486~B & 309.8~ms \\
+Qwen2.5-1.5B-Inst & \texttt{qwen2} & 28/1536/8960 & 407.1--4,103.3$^*$ & 6,844 / 32 & 3,675~B & 2,447.4~ms \\
+Qwen2.5-7B-Inst & \texttt{qwen2} & 28/3584/18944 & 334.8--415.6 & 30,574 / 16 & 2,501~B & 276.2~ms \\
+Qwen3-1.7B & \texttt{qwen3} & 28/2048/6144 & 474.5--529.8 & 7,690 / 32 & 3,666~B & 377.1~ms \\
+Qwen3-4B-Inst-2507 & \texttt{qwen3} & 36/2560/9728 & 501.7--644.3 & 17,708 / 16 & 2,504~B & 600.2~ms \\
+Qwen3-8B & \texttt{qwen3} & 36/4096/12288 & 499.4--695.2 & 24,480 / 16 & 2,490~B & 412.3~ms \\
 \bottomrule
-\end{tabular}%
-}
+\end{tabular}
 \vspace{2pt}
-{\footnotesize $^*$Prompt 1 (64~tok) included one-time \texttt{torch.\_int\_mm} shape autotuning (4,103.26~ms); Prompts 0 and 2 verified in 411.57~ms and 407.11~ms.}
+{\footnotesize $^*$Prompt~1 (64~tok) included one-time \texttt{torch.\_int\_mm} shape autotuning (4,103.26~ms); Prompts~0 and~2 verified in 411.57~ms and 407.11~ms. $^\dagger$Combined \texttt{/v1/chat/completions} + \texttt{/v1/verify} HTTP check (\texttt{VERIFIED} across all 7 models).}
 \end{table}
 
-Testing production checkpoints uncovered two architectural integer-headroom regimes that BitExact handles without relaxing overflow checks: (i) \texttt{Qwen2.5} carries \texttt{k\_proj.bias} magnitudes above $400.0$ ($316.0$ in 1.5B, $414.0$ in 7B), handled via \texttt{int64} \texttt{bqkv} storage, \texttt{qk\_shift=4} before RoPE, and KV grids $(f_k=13, f_v=16)$; and (ii) \texttt{Qwen3} pairs per-head \texttt{k\_norm.weight} up to $68.0$ (post-norm $k$ up to $347.9$, $v$ up to $206.2$) with MLP magnitudes $|g|\approx 162, |u|\approx 200$, handled via $(f_k=12, f_v=13, \texttt{qk\_shift}=4, \texttt{silu\_shift}=4)$ while keeping \texttt{llama} $(f_k=17, f_v=19)$ unaltered.
+Testing production checkpoints uncovered two architectural integer-headroom regimes handled without relaxing overflow checks: (i) \texttt{Qwen2.5} carries \texttt{k\_proj.bias} magnitudes up to $414.0$ ($316.0$ in 1.5B, $414.0$ in 7B), handled via \texttt{int64} \texttt{bqkv} storage, \texttt{qk\_shift=4} pre-RoPE right shifts, and KV fractional bit widths $(f_k=13, f_v=16)$; and (ii) \texttt{Qwen3} pairs per-head \texttt{k\_norm.weight} up to $68.0$ (post-norm $k$ up to $347.9$, $v$ up to $206.2$) with MLP intermediate magnitudes $|z_{\text{gate}}|\approx 162, |z_{\text{up}}|\approx 200$, handled via $(f_k=12, f_v=13, \texttt{qk\_shift}=4, \texttt{silu\_shift}=4)$ while keeping \texttt{llama} $(f_k=17, f_v=19)$ unaltered.
 
-Table~\ref{tab:fidelity} compares output logits against an eager FP32 reference (TF32 disabled). Because BitExact preserves BF16 weights exactly and accumulates in integer arithmetic rather than BF16, its mean logit deviation stays $137\times$ to $5{,}015\times$ smaller than native BF16 inference, achieving 100.0\% top-1 agreement across every tested position (compared to 91.9\%--100.0\% for standard BF16).
+Table~\ref{tab:fidelity} and Figure~\ref{fig:fidelity} compare output logits against an eager FP32 reference (TF32 disabled). Because BitExact preserves BF16 weights exactly and accumulates in integer arithmetic rather than BF16, its mean $|\Delta\text{logit}|$ deviation stays $137\times$ to $5{,}015\times$ smaller than native BF16 inference, achieving 100.0\% top-1 agreement across every tested position (compared to 91.9\%--100.0\% for standard BF16; max $|\Delta\text{logit}|$ stays $74.6\times$ to $3{,}978\times$ smaller).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/fig2_fidelity_and_ceiling.pdf}
+\caption{Numerical fidelity vs.\ FP32 and fixed-layout Amdahl ceiling. (a)~Mean logit error ($n = 36\text{--}53$ positions per model across 7 public BF16 checkpoints, TF32 off) alongside top-1 agreement rates. (b)~Throughput ceiling ratio $\Theta(P)/\Theta_{\text{BI}}$ under Assumption~M1 across H800 plugin \texttt{exact} benchmarks ($r_0 = 0.410$ on Llama-3.2-1B, $r_0 = 0.353$ on Llama-3.1-8B); shaded bands span prefill and decode GEMM fractions $f$, and the general fixed-layout counting bound ($P \ge 3$) blocks $1.0\times$ parity.}
+\label{fig:fidelity}
+\end{figure}
 
 \begin{table}[t]
 \centering
@@ -160,25 +165,26 @@ Qwen3-8B & 37 & $3.52\times 10^{-4}$ & $9.67\times 10^{-3}$ & 100.0\% & $4.82\ti
 
 \subsection{Historical Multi-Device Checks, Throughput, and Arithmetic Ceiling}
 
-In historical pre-guard measurements on \texttt{Llama-3.2-1B} (3,696 generated positions across 16 samples at $T=0.7$) and \texttt{Llama-3.1-8B} (595 positions across 8 texts), BitExact \texttt{exact} mode recorded zero differing logit hashes and zero differing sampled tokens across H800 (Triton, cuBLAS, \texttt{torch.compile}, batch~1/8, incremental KV cache), H100 (Triton, \texttt{torch.compile}), NVIDIA L20 (\texttt{sm\_89}, 512 and 595 positions), x86\_64 Xeon~8457C CPU, and Apple M4 Pro CPU (with constants built on x86 and loaded on ARM).
+In historical pre-guard measurements on \texttt{Llama-3.2-1B} (3,696 generated positions across 16 samples at $T=0.7$) and \texttt{Llama-3.1-8B} (595 positions across 8 texts), BitExact \texttt{exact} mode recorded zero differing logit hashes and zero differing sampled tokens across H800 (Triton, cuBLAS, \texttt{torch.compile}, batch~1/8, incremental KV cache), H100 (Triton, \texttt{torch.compile}), NVIDIA L20 (\texttt{sm\_89}, 512 and 595 positions; padded batch-4 untested), x86\_64 Xeon~8457C CPU (full 3,696 on 1B; full 595 eager and 113 incremental KV-cache positions on 8B), and Apple M4 Pro CPU (constants built on x86, 512/198 incremental positions on 8B).
 
-Standalone eager \texttt{bitexact serve} trades peak concurrency for zero-bit determinism, measuring 6.30--7.14~tok/s on \texttt{Llama-3.2-1B}, 3.46--4.06~tok/s on \texttt{Llama-3.1-8B}, 3.87--4.43~tok/s on \texttt{Qwen2.5-7B-Instruct}, and 2.57--2.85~tok/s on \texttt{Qwen3-8B} on H100. For high-throughput serving, an optional quantized \texttt{int8} vLLM~0.32.0 plugin (\texttt{bitexact.vllm\_plugin}) historically achieved 548 / 14,640 / 33,463~tok/s at batches 1 / 32 / 128 on H800 for \texttt{Llama-3.2-1B} (97\% of batch-invariant vLLM at batch~128, with 0/576 and 0/48 mismatches across 14 chunked-prefill, prefix-cache, and preemption invariance runs).
+Standalone eager \texttt{bitexact serve} trades peak concurrency for zero-bit determinism, measuring 6.30--7.14~tok/s on \texttt{Llama-3.2-1B}, 3.46--4.06~tok/s on \texttt{Llama-3.1-8B}, 3.87--4.43~tok/s on \texttt{Qwen2.5-7B-Instruct}, and 2.57--2.85~tok/s on \texttt{Qwen3-8B} on H100. For high-throughput offline serving across \texttt{sm\_90} GPUs (H100/H800), an optional vLLM~0.32.0 plugin (\texttt{bitexact.vllm\_plugin}) historically ran two modes at batch~128 (128 prompt + 128 output tokens, $T=0$, warm prefix cache, pinned pre-guard evaluation commit \texttt{4d0b080}): a quantized \texttt{int8} path reaching 548 / 14,640 / 33,463~tok/s at batches 1 / 32 / 128 on H800 for \texttt{Llama-3.2-1B} (97\% of batch-invariant vLLM at batch~128, with 0/576 and 0/48 mismatches across 14 chunked-prefill, prefix-cache, and preemption invariance runs), and a pre-guard plugin \texttt{exact} path reaching 14,183.2~tok/s (ratio $r_0 = 0.410$ vs.\ batch-invariant vLLM's 34,560.1~tok/s) on 1B and 3,773.2~tok/s ($r_0 = 0.353$ vs.\ 10,677.4~tok/s) on 8B. By design, the offline plugin omits \texttt{top\_k}/\texttt{top\_p}/penalties, HTTP \texttt{vllm serve}, and receipt/ledger emission.
 
-For \texttt{exact} mode, however, formal Amdahl analysis establishes a fundamental ceiling: with 22-bit activations ($a=3$ limbs) and 3-limb BF16 weights ($P = 9$ \texttt{int8}$\times$\texttt{int8} products per element), GEMM stages consume $f \in [0.729, 0.810]$ (1B) and $[0.813, 0.835]$ (8B) of kernel time, where current \texttt{exact} reaches $r_0 = 0.410$ (1B) and $0.353$ (8B) of batch-invariant vLLM at batch~128. Reaching parity via limb reduction alone would require $P \le P^*(f) = \frac{9(r_0 - (1-f))}{f} \in [1.72, 2.45]$ (1B) and $[1.85, 2.03]$ (8B), whereas a counting bound proves $P \ge 3$ for any fixed layout representing $|q| \le 2^{22}$ with \texttt{int8} operands.
+For \texttt{exact} mode, however, formal Amdahl analysis under Assumption~M1 (GEMM plus epilogue scales as $P/9$ at fixed per-product kernel efficiency while non-GEMM time stays fixed) establishes a fundamental ceiling: with 22-bit activations ($a=3$ limbs) and 3-limb BF16 weights ($P = 9$ \texttt{int8}$\times$\texttt{int8} products per element), GEMM stages consume $f \in [0.729, 0.810]$ (1B) and $[0.813, 0.835]$ (8B) of kernel time against historical plugin \texttt{exact} ratios $r_0 = 0.410$ (1B) and $0.353$ (8B) at batch~128. Reaching parity via limb reduction alone would require $P \le P^*(f) = \frac{9(r_0 - (1-f))}{f} \in [1.72, 2.45]$ (1B) and $[1.85, 2.03]$ (8B), whereas a counting bound (Lemma~A13) proves $P \ge 3$ for any fixed data-independent per-element encoding $u_i(q_k)v_i(W_k)$ representing $|q| \le 2^{22}$ with \texttt{int8} operands (excluding data-adaptive per-block limb selection).
 
 \section{Limitations and Scope}
 
-We highlight four explicit boundaries of our current guarantees:
+We highlight five explicit boundaries of our current guarantees:
 \begin{itemize}
-  \item \textbf{Model shapes and storage footprint:} Exact mode currently verifies single-GPU 1B--8B Llama/Qwen2.5/Qwen3 checkpoints up to 4,096 positions; multi-GPU tensor parallelism and MoE/70B models are not yet supported. Constants require roughly 3 bytes per BF16 weight plus sparse residuals and lookup tables (\textasciitilde 4.8~GB for 1B).
-  \item \textbf{Checked vs.\ unchecked overflow bounds:} Runtime flags catch output overflows ($|y| < 2^{62}$) and shift losses on \texttt{wo}, \texttt{wd}, and the LM head, while five bounds (including $K \le 52{,}593$ and per-row residual count $r < 2048$) rely on validated model geometries rather than explicit runtime assertions.
-  \item \textbf{Constants generation provenance:} Cross-device bit identity holds for a shared \texttt{constants\_sha256}; regenerating tables on untested architectures (e.g., ARM) requires independent digest verification.
-  \item \textbf{Throughput trade-off:} Standalone eager \texttt{bitexact serve} is intended for verifiable endpoints, compliance ledgers, and dispute arbitration rather than high-concurrency chat serving.
+  \item \textbf{Model shapes, GPU architectures, and storage footprint:} Exact mode currently verifies single-GPU 1B--8B Llama/Qwen2.5/Qwen3 checkpoints up to 4,096 positions (2,048 in standalone \texttt{int8}) on NVIDIA \texttt{sm\_89}/\texttt{sm\_90} GPUs and CPU; \texttt{sm\_70} (V100, where Triton~3.0 fails TTGIR compilation), Apple MPS, multi-GPU tensor parallelism, and MoE/70B models are not supported. Constants require roughly 3 bytes per BF16 weight plus sparse residuals and lookup tables ($\sim$4.8~GB for 1B).
+  \item \textbf{Checked vs.\ unchecked overflow bounds:} Runtime flags catch output overflows ($|y| < 2^{62}$) and shift losses on \texttt{o\_proj}, \texttt{down\_proj}, and the LM head, while five bounds rely on validated model geometries rather than explicit runtime assertions: $K \le 52{,}593$ per linear, sparse residual count ($r < 2{,}048$), RMSNorm normalization scaling ($\gamma |x_i|/\mathrm{rms} < 2^{23}$ and shift $p \le 84$), \texttt{qkv\_proj}/\texttt{gate\_up\_proj} epilogues, and rational temperature logit scaling ($|\text{logits}| < 2^{63}/(2t_d)$).
+  \item \textbf{Default verification signature and constants policy:} Zero-torch checks and \texttt{verify\_receipt} treat Ed25519 signatures and ledger signatures as opt-in unless \texttt{require\_signature=True} or \texttt{expected\_pubkey\_hex} is passed, and legacy \texttt{.pt} pickle constants remain enabled unless \texttt{allow\_legacy\_pickle=False} is set; cross-device identity holds for a shared \texttt{constants\_sha256}, while regenerating constants on untested hosts (e.g., ARM) requires digest verification.
+  \item \textbf{Grammar constraints vs.\ parameter schemas:} \texttt{ToolCallConstraint} restricts JSON object structure and function names at decode time, but omits per-tool JSON Schema \texttt{parameters} from the token mask and \texttt{constraint\_sha256}.
+  \item \textbf{Throughput trade-off:} Standalone eager \texttt{bitexact serve} targets verifiable endpoints, compliance ledgers, and dispute arbitration rather than high-concurrency chat serving; the faster offline \texttt{vllm\_plugin} omits \texttt{top\_k}/\texttt{top\_p} and cryptographic receipts.
 \end{itemize}
 
 \section{Conclusion}
 
-BitExact LLM demonstrates that cross-hardware bitwise reproducibility in LLM inference can be enforced as a concrete engineering contract rather than an accidental property of a single GPU kernel. By combining lossless BF16 limb decomposition, order-free integer reductions, \textasciitilde 2.5--3.7~KB Ed25519 + RFC~6962 receipts, single-pass prefill verification, and $O(\log L)$ layer bisection, BitExact enables independent auditors to verify remote BF16 inference across heterogeneous accelerators and CPUs.
+BitExact LLM demonstrates that cross-hardware bitwise reproducibility in LLM inference can be enforced as a concrete engineering contract rather than an accidental property of a single GPU kernel. By combining lossless BF16 limb decomposition, order-free integer reductions, $\sim$2.5--3.7~KB RFC~6962 + optional Ed25519 receipts, single-pass prefill verification, and \texttt{bitexact.trace.v1} layer dispute arbitration, BitExact enables independent auditors to verify remote BF16 inference across heterogeneous accelerators and CPUs.
 
 \bibliographystyle{plain}
 \bibliography{references}
