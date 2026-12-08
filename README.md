@@ -227,10 +227,9 @@ Historical research logs and exploratory scripts from earlier optimization sweep
 If you use BitExact LLM in your research or verifiable serving pipelines, please cite:
 
 ```bibtex
-@techreport{mao2026bitexact,
+@misc{mao2026bitexact,
   title       = {{BitExact LLM}: Cross-Hardware Bit-Identical {BF16} Inference with Cryptographic Execution Receipts},
   author      = {Mao, Yu},
-  institution = {ByteDance},
   year        = {2026},
   month       = dec,
   url         = {https://github.com/mynotwo/bitexact-llm/blob/main/paper/main.pdf}
