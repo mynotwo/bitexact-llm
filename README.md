@@ -13,6 +13,7 @@ Standard GPU inference drifts when batch size, KV-cache layout, or GPU SKU chang
 - **Untrusted or multi-vendor GPU compute:** verify a 2.5 KB Ed25519 + RFC 6962 Merkle receipt without PyTorch, replay logits in one prefill pass, or isolate a faulty layer in `O(log L)` steps via per-layer bisection.
 - **Cross-hardware reproducibility:** eliminate silent output drift between training, staging, and production across NVIDIA GPUs, x86 CPUs, and Apple Silicon.
 
+[Technical Report (PDF)](https://mynotwo.github.io/assets/pdfs/bitexact-llm.pdf) ·
 [Browser Receipt Verifier](docs/demo/index.html) ·
 [Multi-Model H100↔CPU Results](docs/MULTIMODEL_RESULTS.md) ·
 [Receipt Spec v1](docs/RECEIPT_SPEC.md) ·
@@ -224,15 +225,16 @@ Historical research logs and exploratory scripts from earlier optimization sweep
 
 ## Citation
 
-If you use BitExact LLM in your research or verifiable serving pipelines, please cite:
+If you use BitExact LLM in your research or verifiable serving pipelines, please cite our [technical report (PDF)](https://mynotwo.github.io/assets/pdfs/bitexact-llm.pdf) ([repository copy](paper/main.pdf)):
 
 ```bibtex
 @misc{mao2026bitexact,
-  title       = {{BitExact LLM}: Cross-Hardware Bit-Identical {BF16} Inference with Cryptographic Execution Receipts},
-  author      = {Mao, Yu},
-  year        = {2026},
-  month       = dec,
-  url         = {https://github.com/mynotwo/bitexact-llm/blob/main/paper/main.pdf}
+  title        = {{BitExact LLM}: Cross-Hardware Bit-Identical {BF16} Inference with Cryptographic Execution Receipts},
+  author       = {Mao, Yu},
+  year         = {2026},
+  month        = dec,
+  howpublished = {Technical Report},
+  url          = {https://mynotwo.github.io/assets/pdfs/bitexact-llm.pdf}
 }
 ```
 
